@@ -1,0 +1,1301 @@
+<!doctype html>
+<!-- DeskOps (云枢桌面运维) | Copyright (c) 2026 xrfish | MIT License, copyright notice must be retained -->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title id="pageTitle">桌面运维 · 管理后台</title>
+<style>
+  :root {
+    --bg: #f3f6fb;
+    --card: #ffffff;
+    --text: #172033;
+    --muted: #667085;
+    --line: #e4eaf2;
+    --primary: #2563eb;
+    --primary-dark: #1d4ed8;
+    --green: #12a150;
+    --green-bg: #e8f8ee;
+    --amber: #b45309;
+    --amber-bg: #fff6df;
+    --red: #dc2626;
+    --red-bg: #feecec;
+    --gray-bg: #f1f4f9;
+    --shadow: 0 10px 30px rgba(20, 45, 90, .08);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: "Microsoft YaHei UI", "Microsoft YaHei", system-ui, -apple-system, "Segoe UI", sans-serif;
+    font-size: 14px;
+  }
+  button { font: inherit; cursor: pointer; }
+  code, pre { font-family: Consolas, "Courier New", monospace; }
+
+  /* 登录页 */
+  .login-wrap {
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    background:
+      radial-gradient(1200px 600px at 10% -10%, #dbeafe 0%, transparent 55%),
+      radial-gradient(900px 500px at 100% 0%, #ccfbf1 0%, transparent 50%),
+      var(--bg);
+  }
+  .login-card {
+    width: 380px;
+    max-width: 100%;
+    background: var(--card);
+    border-radius: 18px;
+    box-shadow: var(--shadow);
+    padding: 34px 32px 26px;
+    border: 1px solid rgba(255,255,255,.8);
+  }
+  .brand-mark {
+    width: 46px; height: 46px; border-radius: 13px;
+    background: linear-gradient(135deg, #2563eb, #0ea5a4);
+    color: #fff; font-weight: 800; font-size: 22px;
+    display: flex; align-items: center; justify-content: center;
+    box-shadow: 0 8px 18px rgba(37,99,235,.28);
+    overflow: hidden;
+  }
+  .brand-mark img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .brand-preview { width: 38px; height: 38px; border-radius: 10px; object-fit: cover; border: 1px solid var(--line); vertical-align: middle; }
+  .login-card h1 { font-size: 22px; margin: 18px 0 4px; letter-spacing: .5px; }
+  .login-card .sub { color: var(--muted); margin: 0 0 24px; }
+  .login-card label { display: block; font-size: 13px; color: #475467; margin: 14px 0 6px; }
+  .login-card input {
+    width: 100%; height: 42px; border: 1px solid #cfd8e6; border-radius: 10px;
+    padding: 0 12px; font-size: 14px; outline: none; background: #fbfdff;
+  }
+  .login-card input:focus { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(37,99,235,.12); }
+  .btn-primary {
+    width: 100%; height: 44px; margin-top: 22px; border: 0; border-radius: 10px;
+    background: var(--primary); color: #fff; font-weight: 600; font-size: 15px;
+    transition: .15s;
+  }
+  .btn-primary:hover { background: var(--primary-dark); }
+  .btn-primary:disabled { opacity: .6; cursor: default; }
+  .login-err { color: var(--red); min-height: 20px; margin-top: 10px; font-size: 13px; }
+  .login-foot { color: #98a2b3; font-size: 12px; text-align: center; margin-top: 12px; }
+
+  /* 主界面 */
+  .topbar {
+    background: #fff; border-bottom: 1px solid var(--line);
+    padding: 0 26px; height: 64px;
+    display: flex; align-items: center; justify-content: space-between;
+    position: sticky; top: 0; z-index: 10;
+  }
+  .topbar-left { display: flex; align-items: center; gap: 12px; }
+  .topbar .brand-mark { width: 34px; height: 34px; font-size: 17px; border-radius: 10px; }
+  .topbar h1 { font-size: 17px; margin: 0; }
+  .topbar .sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .topbar-right { display: flex; align-items: center; gap: 10px; }
+  .user-pill { color: var(--muted); font-size: 13px; margin-right: 4px; }
+  .btn {
+    border: 1px solid #d5deea; background: #fff; color: #344054;
+    padding: 7px 13px; border-radius: 9px; font-size: 13px; transition: .15s;
+  }
+  .btn:hover { border-color: #b7c4d6; background: #f8fafc; }
+  .btn.small { padding: 5px 10px; font-size: 12px; border-radius: 7px; }
+  .btn.ok { color: #067647; border-color: #a6e3c0; background: #f0fdf4; }
+  .btn.ok:hover { background: #dcfce7; }
+  .btn.danger { color: #b42318; border-color: #f3b6b6; background: #fff5f5; }
+  .btn.danger:hover { background: #fee4e2; }
+  .btn.blue { color: #fff; border-color: var(--primary); background: var(--primary); }
+  .btn.blue:hover { background: var(--primary-dark); }
+  .btn.purple { color: #fff; border-color: #6d28d9; background: #6d28d9; }
+  .btn.purple:hover { background: #5b21b6; }
+  .btn:disabled { opacity: .55; cursor: default; }
+
+  main { max-width: 1180px; margin: 0 auto; padding: 24px 20px 60px; }
+  .stats { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 14px; margin-bottom: 18px; }
+  .stat {
+    background: var(--card); border-radius: 14px; padding: 18px 20px;
+    box-shadow: 0 4px 16px rgba(20,45,90,.05); border: 1px solid #edf2f8;
+  }
+  .stat .num { font-size: 28px; font-weight: 700; letter-spacing: .3px; }
+  .stat .label { color: var(--muted); margin-top: 4px; font-size: 13px; }
+  .stat .num.amber { color: var(--amber); }
+  .stat .num.green { color: var(--green); }
+  .stat .num.blue { color: var(--primary); }
+  .stat .num.red { color: #b42318; }
+
+  .card {
+    background: var(--card); border-radius: 14px; padding: 20px 22px;
+    box-shadow: 0 4px 16px rgba(20,45,90,.05); border: 1px solid #edf2f8;
+    margin-bottom: 18px;
+  }
+  .sec-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+  .sec-head h2 { font-size: 16px; margin: 0; }
+  .hint { color: var(--muted); font-size: 12.5px; }
+  .table-wrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; }
+  th { text-align: left; font-size: 12px; color: #667085; font-weight: 600; padding: 8px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  td { padding: 10px; border-bottom: 1px solid #f0f3f8; font-size: 13px; vertical-align: middle; }
+  tr:last-child td { border-bottom: none; }
+  .empty { color: #98a2b3; text-align: center; padding: 18px 0; font-size: 13px; }
+  .mono { font-family: Consolas, monospace; font-size: 12.5px; color: #475467; }
+
+  .badge { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+  .badge.green { color: #067647; background: var(--green-bg); }
+  .badge.amber { color: #b54708; background: var(--amber-bg); }
+  .badge.red { color: #b42318; background: var(--red-bg); }
+  .badge.gray { color: #475467; background: var(--gray-bg); }
+  .badge.blue { color: #1d4ed8; background: #eaf2ff; }
+  .badge.purple { color: #6d28d9; background: #f3e8ff; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; background: currentColor; }
+
+  .pending-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 12px; margin-bottom: 16px; }
+  .pending-card {
+    border: 1px solid #f5d693; background: #fffcf3; border-radius: 12px; padding: 14px 16px;
+  }
+  .pending-card .title { font-weight: 700; font-size: 14px; display: flex; justify-content: space-between; gap: 8px; align-items: center; }
+  .pending-card .meta { color: var(--muted); font-size: 12.5px; margin-top: 6px; line-height: 1.7; }
+  .pending-card .actions { margin-top: 10px; display: flex; gap: 8px; }
+  .approved-note { color: #067647; background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 10px; padding: 10px 14px; margin-bottom: 12px; font-size: 13px; }
+
+  .cmd-box { background: #0f172a; color: #e2e8f0; border-radius: 11px; padding: 15px 16px; font-size: 12.5px; line-height: 1.75; overflow-x: auto; white-space: pre-wrap; word-break: break-all; margin: 8px 0 10px; }
+  .prompt-sentence { background: #f3f7ff; border: 1px solid #d6e4ff; border-radius: 10px; padding: 12px 14px; color: #1d3f7a; margin: 8px 0; line-height: 1.7; }
+  .audit-wrap { max-height: 360px; overflow-y: auto; }
+  .toolbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
+  .input, select.input {
+    height: 34px; border: 1px solid #d5deea; border-radius: 8px; padding: 0 10px;
+    font-size: 13px; background: #fff; outline: none; color: var(--text);
+  }
+  .input:focus { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(37,99,235,.10); }
+  .form-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px; padding: 14px; background: #f8fbff; border: 1px solid #dce8fb; border-radius: 12px; }
+  .form-grid label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+  .form-grid .input { width: 100%; }
+  .modal-mask { position: fixed; inset: 0; background: rgba(15,23,42,.48); display: none; align-items: center; justify-content: center; z-index: 120; padding: 20px; }
+  .modal { width: 580px; max-width: 100%; background: #fff; border-radius: 16px; box-shadow: 0 24px 60px rgba(0,0,0,.25); padding: 22px 24px; }
+  .modal h3 { margin: 0 0 8px; font-size: 17px; }
+  .secret-box { background: #0f172a; color: #e2e8f0; border-radius: 10px; padding: 12px 14px; word-break: break-all; font-family: Consolas, monospace; font-size: 13px; margin: 12px 0; }
+  .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+  #toast {
+    position: fixed; top: 76px; right: 24px; z-index: 130; display: none;
+    background: #172033; color: #fff; padding: 10px 16px; border-radius: 10px;
+    box-shadow: 0 10px 25px rgba(0,0,0,.18); font-size: 13px;
+  }
+  @media (max-width: 780px) {
+    .stats { grid-template-columns: repeat(2, 1fr); }
+    .topbar { padding: 0 14px; }
+    .topbar .sub { display: none; }
+    main { padding: 16px 12px 40px; }
+    .card { padding: 16px 14px; }
+  }
+</style>
+</head>
+<body>
+
+<div id="loginView" class="login-wrap">
+  <div class="login-card">
+    <div class="brand-mark" id="loginBrandMark">云</div>
+    <h1 id="loginBrandName">云枢桌面运维</h1>
+    <p class="sub" id="loginBrandSub">企业级 AI 桌面运维管理后台</p>
+    <label for="username">管理员账号</label>
+    <input id="username" value="admin" autocomplete="username">
+    <label for="password">管理员密码</label>
+    <input id="password" type="password" autocomplete="current-password" placeholder="请输入后台密码">
+    <button id="loginBtn" class="btn-primary" onclick="doLogin()">登录后台</button>
+    <div id="loginErr" class="login-err"></div>
+    <div class="login-foot" id="loginFoot">电脑接入需管理员授权 · 远程操作全程审计</div>
+  </div>
+</div>
+
+<div id="appView" style="display:none">
+  <div class="topbar">
+    <div class="topbar-left">
+      <div class="brand-mark" id="topBrandMark">云</div>
+      <div>
+        <h1 id="topBrandTitle">云枢桌面运维 · 管理后台</h1>
+        <div class="sub" id="topBrandSub">协助申请 · 员工电脑审核 · 会话管理 · MCP 授权 · 操作审计</div>
+      </div>
+    </div>
+    <div class="topbar-right">
+      <span class="user-pill" id="userPill">管理员</span>
+      <button class="btn small" onclick="loadOverview()">刷新</button>
+      <button class="btn small" onclick="doLogout()">退出</button>
+    </div>
+  </div>
+
+  <main>
+    <div id="toast"></div>
+
+    <div class="stats">
+      <div class="stat"><div class="num green" id="stNodesOnline">-</div><div class="label">在线桌面节点</div></div>
+      <div class="stat"><div class="num red" id="stHelp">-</div><div class="label">待处理协助申请</div></div>
+      <div class="stat"><div class="num amber" id="stEnroll">-</div><div class="label">待审核员工电脑</div></div>
+      <div class="stat"><div class="num amber" id="stPending">-</div><div class="label">待授权 MCP 电脑</div></div>
+      <div class="stat"><div class="num blue" id="stAuthorized">-</div><div class="label">已授权 MCP 电脑</div></div>
+      <div class="stat"><div class="num" id="stSessions">-</div><div class="label">进行中的协助会话</div></div>
+    </div>
+
+    <section class="card" id="helpCard">
+      <div class="sec-head">
+        <h2>待处理协助申请（员工托盘主动发起）</h2>
+        <span class="hint" id="helpHint">员工提交协助申请后会出现在这里；点卡片或「复制协助说明」，把包含服务名称和节点 ID 的一句话发给 WorkBuddy，AI 会自动从后台拉取申请详情并接入</span>
+      </div>
+      <div id="helpWrap"></div>
+    </section>
+
+    <section class="card">
+      <div class="sec-head">
+        <h2>待审核员工电脑（客户端自动注册）</h2>
+        <span class="hint">员工电脑运行 DeskOpsAgent.exe 后会自动注册到这里；点「允许接入」后该电脑自动上线，点「拒绝」则不能接入</span>
+      </div>
+      <div id="enrollWrap"></div>
+    </section>
+
+    <section class="card">
+      <div class="sec-head">
+        <h2>协助会话管理</h2>
+        <span class="hint">运维 AI 或员工发起的协助会话：状态、发起原因、执行动作数；管理员可强制结束进行中的会话</span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>会话 ID</th><th>节点 / 员工</th><th>发起人</th><th>原因</th><th>状态</th><th>动作数</th><th>创建时间</th><th>剩余</th><th>处理结果</th><th style="width:170px">操作</th></tr>
+          </thead>
+          <tbody id="sessionsBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="sec-head">
+        <h2>电脑 MCP 授权</h2>
+        <span class="hint">新电脑或重装系统后需运行接入脚本并由管理员点「授权通过」才能连接 MCP；可随时吊销或拉黑，拉黑后重装/重跑脚本也会被拒绝</span>
+      </div>
+      <div id="pendingWrap"></div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>认证编号</th><th>电脑名</th><th>主机指纹</th><th>登录用户</th><th>IP</th><th>状态</th><th>最近连接</th><th>申请时间</th><th style="width:210px">操作</th>
+            </tr>
+          </thead>
+          <tbody id="clientsBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="sec-head">
+        <h2>AI 接入与管理指南</h2>
+        <span class="hint">每台电脑独立认证、管理员后台授权、可随时吊销/拉黑；完整说明见接入指南</span>
+      </div>
+      <div class="prompt-sentence" id="promptSentence"></div>
+      <div class="cmd-box" id="oneLiner"></div>
+      <div class="toolbar">
+        <button class="btn blue small" id="copyCmd" onclick="copyCommand()">复制 WorkBuddy 接入指令</button>
+        <a class="btn small" href="/download/AI接入与管理指南.md" target="_blank">下载 AI 接入与管理指南</a>
+        <a class="btn small" href="/download/Register-DeskOpsMcp.ps1" target="_blank">下载本机认证脚本</a>
+        <span class="hint">重装系统后对 WorkBuddy 说同一句话即可重新提交认证，仍需后台授权</span>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="sec-head">
+        <h2>服务端 MCP 主 Token</h2>
+        <span class="hint">用于服务器排障/脚本调用；WorkBuddy 电脑使用各自的设备授权，不依赖主 Token；怀疑泄露可立即轮换</span>
+      </div>
+      <div class="toolbar" style="margin-bottom:0">
+        <button class="btn danger small" onclick="rotateMcpToken()">轮换主 Token</button>
+        <span class="hint">轮换后旧主 Token 立即失效；已授权的电脑设备凭证不受影响</span>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="sec-head">
+        <h2>桌面运维节点（DeskOpsAgent）</h2>
+        <span class="hint">员工电脑托盘程序在线情况；后台可设置直管（免确认），新增节点或重置接入码后只显示一次</span>
+      </div>
+      <div class="toolbar">
+        <button class="btn blue small" onclick="toggleNodeForm()">+ 新增节点</button>
+        <span class="hint">接入码只显示一次，请立即复制给员工端安装脚本</span>
+      </div>
+      <div id="nodeForm" class="form-grid" style="display:none">
+        <div><label>节点 ID</label><input id="newNodeId" class="input" placeholder="HK-PC-001"></div>
+        <div><label>电脑名称</label><input id="newNodeName" class="input" placeholder="张三电脑"></div>
+        <div><label>员工姓名</label><input id="newNodeEmployee" class="input" placeholder="张三"></div>
+        <div><label>部门</label><input id="newNodeDept" class="input" placeholder="生产部"></div>
+        <div style="grid-column: 1 / -1; display:flex; gap:8px;">
+          <button class="btn blue small" onclick="createNode()">创建节点</button>
+          <button class="btn small" onclick="toggleNodeForm()">取消</button>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>节点 ID</th><th>电脑名称</th><th>员工 / 部门</th><th>状态</th><th>直管模式</th><th>主机名</th><th>IP</th><th>协助</th><th style="width:250px">操作</th></tr>
+          </thead>
+          <tbody id="nodesBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card" id="helpFormCard">
+      <div class="sec-head">
+        <h2>员工申请弹窗配置（后台可调）</h2>
+        <span class="hint">员工端点击「申请信息部 AI 协助」时，弹窗的问题类型、文案和描述开关实时读取这里配置；保存后员工下次打开弹窗即生效</span>
+      </div>
+      <div class="form-grid">
+        <div><label>弹窗标题</label><input id="hfTitle" class="input"></div>
+        <div><label>顶部提示语</label><input id="hfPrompt" class="input"></div>
+        <div><label>描述输入框标题</label><input id="hfDescLabel" class="input"></div>
+        <div><label>底部提示</label><input id="hfTip" class="input"></div>
+        <div style="grid-column: 1 / -1;"><label>远程协助授权文案（员工勾选同意后信息部才可查看并操作桌面）</label><input id="hfConsent" class="input"></div>
+        <div style="grid-column: 1 / -1; display:flex; gap:16px; align-items:center; flex-wrap:wrap;">
+          <label><input type="checkbox" id="hfDescEnabled"> 显示问题描述输入框</label>
+          <label><input type="checkbox" id="hfDescRequired"> 问题描述必填</label>
+          <label><input type="checkbox" id="hfOtherRequireDesc"> 标记为「需描述」的类型必须填写描述</label>
+          <label><input type="checkbox" id="hfConsentRequired"> 要求勾选远程协助授权</label>
+          <button class="btn blue small" onclick="saveHelpFormSettings()">保存表单设置</button>
+        </div>
+      </div>
+      <div class="toolbar" style="margin-top:14px">
+        <button class="btn blue small" onclick="addHelpType()">+ 新增问题类型</button>
+        <span class="hint">每个类型可设置启用/停用、是否需要填写描述、排序值（越小越靠前）；停用后员工端不显示，已在后台记录里的旧类型文本不受影响</span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th style="width:55px">ID</th><th>问题类型名称</th><th style="width:70px">启用</th><th style="width:100px">需填描述</th><th style="width:90px">排序</th><th style="width:160px">操作</th></tr>
+          </thead>
+          <tbody id="helpTypeBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card" id="brandCard">
+      <div class="sec-head">
+        <h2>品牌与客户端生成（商业化白标）</h2>
+        <span class="hint">默认中性品牌，可在后台改成客户自己的品牌（如「云枢桌面运维」）；保存后可自动生成带当前服务器地址和品牌的员工端 / 管理端</span>
+      </div>
+      <div class="form-grid">
+        <div><label>品牌名称</label><input id="brandName" class="input"></div>
+        <div><label>品牌简称</label><input id="brandShort" class="input"></div>
+        <div><label>公司名称（选填）</label><input id="companyName" class="input" placeholder="如：示例科技有限公司"></div>
+        <div><label>支持部门名称</label><input id="supportDept" class="input" placeholder="如：信息部 / IT 服务台"></div>
+        <div><label>品牌主色（#RRGGBB）</label><input id="brandPrimary" class="input" placeholder="#1D4ED8"></div>
+        <div><label>Logo 图片 URL（选填，留空用默认图标）</label><input id="brandLogoUrl" class="input" placeholder="/brand/icon.png 或 https://..."></div>
+        <div><label>品牌副标题</label><input id="brandFooter" class="input"></div>
+        <div><label>客户端模板状态</label><div class="hint" id="templateStatus" style="padding-top:8px">-</div></div>
+        <div style="grid-column: 1 / -1;"><label>复制协助说明模板（必须含 {brand_name} 和 {node_id}）</label><input id="copyHelpText" class="input"></div>
+        <div style="grid-column: 1 / -1; display:flex; gap:16px; align-items:center; flex-wrap:wrap;">
+          <label><input type="checkbox" id="cbAdminAutostart"> 管理端随 Windows 登录自动启动（后台统一下发到管理端）</label>
+          <label><input type="checkbox" id="cbAgentAutostart"> 员工端默认开机启动（安装脚本）</label>
+          <label><input type="checkbox" id="cbAutoBuild"> 保存品牌后自动生成最新员工端和管理端</label>
+        </div>
+        <div style="grid-column: 1 / -1; display:flex; gap:8px; flex-wrap:wrap;">
+          <button class="btn blue small" onclick="saveBrandSettings()">保存品牌配置</button>
+          <button class="btn purple small" onclick="buildClient('agent')">一键生成员工端</button>
+          <button class="btn purple small" onclick="buildClient('admin')">一键生成管理端</button>
+          <span class="hint">生成的 exe 已内置当前服务器地址与品牌，用户双击即可使用，无需再手填服务器</span>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>类型</th><th>文件名</th><th>品牌</th><th>内置服务器</th><th>大小</th><th>生成时间</th><th style="width:160px">操作</th></tr>
+          </thead>
+          <tbody id="buildsBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="sec-head">
+        <h2>操作审计查询</h2>
+        <span class="hint">所有 MCP 授权、会话、节点管理和远程动作都会留痕</span>
+      </div>
+      <div class="toolbar">
+        <input id="auditQ" class="input" placeholder="搜索操作者 / 节点ID / 会话 / 详情…" style="min-width:260px" onkeydown="if(event.key==='Enter')searchAudits()">
+        <select id="auditEvent" class="input"><option value="">全部事件</option></select>
+        <button class="btn blue small" onclick="searchAudits()">查询</button>
+        <button class="btn small" onclick="clearAuditSearch()">清空</button>
+        <span class="hint" id="auditCount"></span>
+      </div>
+      <div class="table-wrap audit-wrap">
+        <table>
+          <thead>
+            <tr><th>时间</th><th>事件</th><th>操作者</th><th>对象</th><th>详情</th></tr>
+          </thead>
+          <tbody id="auditBody"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div class="modal-mask" id="secretModal">
+  <div class="modal">
+    <h3 id="secretTitle">敏感信息</h3>
+    <div class="hint" id="secretHint"></div>
+    <div class="secret-box" id="secretValue"></div>
+    <div class="modal-actions">
+      <button class="btn small" onclick="copySecret()">复制</button>
+      <button class="btn blue small" onclick="closeSecret()">已保存，关闭</button>
+    </div>
+  </div>
+</div>
+
+<script>
+let refreshTimer = null;
+let latestOneLiner = "";
+let helpFormLoaded = false;
+let helpFormConfigData = null;
+let latestBrand = { name: "云枢桌面运维", short_name: "云枢", company_name: "", support_dept: "运维中心", primary_color: "#1D4ED8", logo_url: "", footer: "企业级 AI 桌面运维平台", copy_help_text: "请通过{brand_name} MCP 查看节点 ID：{node_id} 的远程协助申请并接入协助。", admin_autostart: true, agent_autostart: true };
+let latestBrandFull = null;
+let brandConfigLoaded = false;
+let lastOverviewData = null;
+
+const EVENT_LABELS = {
+  device_register: "电脑申请接入",
+  device_authorized: "管理员授权电脑",
+  device_rejected: "管理员拒绝电脑",
+  device_revoked: "管理员吊销电脑",
+  device_deleted: "管理员删除电脑",
+  admin_login: "管理员登录",
+  admin_login_fail: "管理员登录失败",
+  session_request: "发起协助会话",
+  enrollment_register: "员工电脑自动注册",
+  enrollment_approved: "审核通过员工电脑",
+  enrollment_rejected: "拒绝员工电脑接入",
+  enrollment_deleted: "删除员工电脑注册申请",
+  help_request: "员工主动申请协助",
+  help_handled: "管理员标记协助已处理",
+  session_accept: "员工允许协助",
+  session_deny: "员工拒绝协助",
+  session_close: "结束协助会话",
+  session_end_by_employee: "员工主动断开协助",
+  action_send: "下发动作",
+  action_result: "动作结果",
+  agent_online: "节点上线",
+  agent_offline: "节点离线",
+  node_create: "新增桌面节点",
+  node_token_reset: "重置节点接入码",
+  node_delete: "删除桌面节点",
+  mcp_token_rotate: "轮换 MCP 主 Token",
+  help_form_update: "修改员工申请弹窗设置",
+  help_type_create: "新增问题类型",
+  help_type_update: "修改问题类型",
+  help_type_delete: "删除问题类型",
+  node_direct_managed: "直管模式开关",
+  session_auto_accept: "自动接通协助会话",
+  rd_start: "开启远程桌面",
+  rd_stop: "关闭远程桌面",
+  rd_status: "员工端远程桌面状态",
+  case_result: "发送处理结果给员工",
+  device_blacklisted: "拉黑电脑",
+  device_unblacklisted: "解除拉黑",
+  device_register_blocked: "黑名单拦截接入",
+  brand_update: "修改品牌配置",
+  runtime_setting_update: "修改运行配置",
+  client_build: "生成客户端安装包",
+  client_build_delete: "删除客户端安装包"
+};
+
+function $(id) { return document.getElementById(id); }
+function esc(s) {
+  return String(s === null || s === undefined ? "" : s)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+function fmtTime(ts) {
+  if (!ts) return "-";
+  const d = new Date(ts * 1000);
+  const p = n => (n < 10 ? "0" : "") + n;
+  return p(d.getMonth() + 1) + "-" + p(d.getDate()) + " " + p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds());
+}
+function ago(ts) {
+  if (!ts) return "从未";
+  const s = Math.max(0, Math.floor(Date.now() / 1000 - ts));
+  if (s < 60) return s + " 秒前";
+  if (s < 3600) return Math.floor(s / 60) + " 分钟前";
+  if (s < 86400) return Math.floor(s / 3600) + " 小时前";
+  return Math.floor(s / 86400) + " 天前";
+}
+function showToast(msg) {
+  const t = $("toast");
+  t.textContent = msg;
+  t.style.display = "block";
+  clearTimeout(t._timer);
+  t._timer = setTimeout(() => { t.style.display = "none"; }, 2600);
+}
+function brandMarkHtml(b) {
+  const logo = (b && b.logo_url) ? String(b.logo_url) : "";
+  if (logo) return '<img src="' + esc(logo) + '" alt="logo">';
+  const ch = String((b && (b.short_name || b.name)) || "云").trim().slice(0, 1) || "云";
+  return esc(ch);
+}
+function applyBrandUI(b) {
+  if (b) latestBrand = Object.assign({}, latestBrand, b);
+  const bname = latestBrand.name || "云枢桌面运维";
+  const dept = latestBrand.support_dept || "运维中心";
+  const company = latestBrand.company_name || "";
+  document.title = bname + " · 管理后台";
+  if ($("pageTitle")) $("pageTitle").textContent = bname + " · 管理后台";
+  if ($("loginBrandName")) $("loginBrandName").textContent = bname;
+  if ($("loginBrandSub")) $("loginBrandSub").textContent = (company ? company + " · " : "") + dept + " AI 远程协助管理后台";
+  if ($("loginFoot")) $("loginFoot").textContent = (company ? company + " · " : "") + "电脑接入需管理员授权 · 远程操作全程审计";
+  if ($("topBrandTitle")) $("topBrandTitle").textContent = bname + " · 管理后台";
+  if ($("topBrandSub")) $("topBrandSub").textContent = dept + " AI 协助 · 员工电脑审核 · 会话管理 · MCP 授权 · 操作审计";
+  const mark = brandMarkHtml(latestBrand);
+  if ($("loginBrandMark")) $("loginBrandMark").innerHTML = mark;
+  if ($("topBrandMark")) $("topBrandMark").innerHTML = mark;
+  if (latestBrand.primary_color && /^#[0-9a-fA-F]{6}$/.test(latestBrand.primary_color)) {
+    document.documentElement.style.setProperty("--primary", latestBrand.primary_color);
+  }
+  if ($("helpHint")) $("helpHint").textContent = "员工点「申请" + dept + " AI 协助」提交后出现在这里；点卡片或「复制协助说明」，把带服务名和节点 ID 的一句话发给 WorkBuddy，" + dept + " AI 会自动拉取申请详情并接入";
+}
+function buildHelpText(nodeId) {
+  const tpl = latestBrand.copy_help_text || "请通过{brand_name} MCP 查看节点 ID：{node_id} 的远程协助申请并接入协助。";
+  return tpl.replace(/\{brand_name\}/g, latestBrand.name || "云枢桌面运维")
+            .replace(/\{support_dept\}/g, latestBrand.support_dept || "运维中心")
+            .replace(/\{node_id\}/g, nodeId || "");
+}
+async function loadPublicBrand() {
+  try {
+    const res = await fetch("/api/brand");
+    if (!res.ok) return;
+    const b = await res.json();
+    if (b && b.ok) applyBrandUI(b);
+  } catch (e) {}
+}
+async function doLogin() {
+  const username = $("username").value.trim();
+  const password = $("password").value;
+  $("loginErr").textContent = "";
+  $("loginBtn").disabled = true;
+  try {
+    const res = await fetch("/api/admin/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username, password })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      $("loginErr").textContent = data.error || "登录失败";
+      return;
+    }
+    $("userPill").textContent = "管理员：" + (data.user || username);
+    showApp();
+    await loadOverview();
+  } catch (e) {
+    $("loginErr").textContent = "无法连接后台服务：" + e.message;
+  } finally {
+    $("loginBtn").disabled = false;
+  }
+}
+async function doLogout() {
+  try { await fetch("/api/admin/logout", { method: "POST" }); } catch (e) {}
+  clearInterval(refreshTimer);
+  refreshTimer = null;
+  helpFormLoaded = false;
+  $("password").value = "";
+  showLogin();
+}
+function showLogin() {
+  $("appView").style.display = "none";
+  $("loginView").style.display = "flex";
+}
+function showApp() {
+  $("loginView").style.display = "none";
+  $("appView").style.display = "block";
+  if (!refreshTimer) refreshTimer = setInterval(loadOverview, 4000);
+}
+async function loadOverview() {
+  try {
+    const res = await fetch("/api/admin/overview");
+    if (res.status === 401) { clearInterval(refreshTimer); refreshTimer = null; showLogin(); return; }
+    const data = await res.json();
+    if (!res.ok) { showToast(data.error || "加载失败"); return; }
+    render(data);
+    if (!helpFormLoaded) { helpFormLoaded = true; loadHelpFormConfig(); }
+  } catch (e) {
+    // 静默失败，下一次自动刷新重试
+  }
+}
+function statusBadge(status) {
+  const map = {
+    pending: ["amber", "待授权"],
+    authorized: ["green", "已授权"],
+    rejected: ["red", "已拒绝"],
+    revoked: ["gray", "已吊销"],
+    blacklisted: ["red", "已拉黑"]
+  };
+  const it = map[status] || ["gray", status];
+  return '<span class="badge ' + it[0] + '"><i class="dot"></i>' + esc(it[1]) + "</span>";
+}
+function render(data) {
+  lastOverviewData = data;
+  if (data.brand) applyBrandUI(data.brand);
+  if (data.brand_full && !brandConfigLoaded) { latestBrandFull = data.brand_full; renderBrandForm(data.brand_full, data.runtime_settings || {}, data.templates || {}); }
+  renderBuilds(data.builds || [], data.templates || {});
+  const s = data.stats || {};
+  $("stNodesOnline").textContent = (s.nodes_online || 0) + " / " + (s.nodes_total || 0);
+  $("stHelp").textContent = s.help_pending || 0;
+  $("stEnroll").textContent = s.enrollments_pending || 0;
+  $("stPending").textContent = s.clients_pending || 0;
+  $("stAuthorized").textContent = s.clients_authorized || 0;
+  $("stSessions").textContent = s.active_sessions || 0;
+
+  renderHelpRequests(data.help_requests || []);
+  renderEnrollments(data.enrollments || []);
+  renderSessions(data.sessions || []);
+
+  const clients = data.clients || [];
+  const pending = clients.filter(c => c.status === "pending");
+  if (pending.length === 0) {
+    $("pendingWrap").innerHTML = '<div class="approved-note">暂无待授权的电脑申请。员工在新电脑上运行接入脚本后，这里会出现待授权卡片。</div>';
+  } else {
+    $("pendingWrap").innerHTML = '<div class="pending-grid">' + pending.map(c => (
+      '<div class="pending-card">' +
+        '<div class="title"><span>' + esc(c.hostname || c.client_id) + '</span><span class="badge amber">待授权</span></div>' +
+        '<div class="meta">' +
+          '认证编号：<span class="mono">' + esc(c.client_id) + '</span><br>' +
+          '登录用户：' + esc(c.username || "-") + '<br>' +
+          '系统：' + esc(c.os || "-") + '<br>' +
+          'IP：' + esc(c.ip || "-") + ' · ' + ago(c.created_at) +
+        '</div>' +
+        '<div class="actions">' +
+          '<button class="btn ok small" data-action="authorize" data-id="' + esc(c.client_id) + '">授权通过</button>' +
+          '<button class="btn danger small" data-action="reject" data-id="' + esc(c.client_id) + '">拒绝</button>' +
+        '</div>' +
+      '</div>'
+    )).join("") + "</div>";
+  }
+
+  $("clientsBody").innerHTML = clients.length ? clients.map(c => {
+    let actions = "";
+    const canAuthorize = c.status !== "blacklisted";
+    if (c.status === "pending") {
+      actions = (canAuthorize ? '<button class="btn ok small" data-action="authorize" data-id="' + esc(c.client_id) + '">授权</button> ' : '') +
+                '<button class="btn danger small" data-action="reject" data-id="' + esc(c.client_id) + '">拒绝</button> ' +
+                '<button class="btn danger small" data-action="blacklist" data-id="' + esc(c.client_id) + '">拉黑</button>';
+    } else if (c.status === "authorized") {
+      actions = '<button class="btn danger small" data-action="revoke" data-id="' + esc(c.client_id) + '">吊销</button> ' +
+                '<button class="btn danger small" data-action="blacklist" data-id="' + esc(c.client_id) + '">拉黑</button> ' +
+                '<button class="btn small" data-action="delete" data-id="' + esc(c.client_id) + '">删除</button>';
+    } else if (c.status === "blacklisted") {
+      actions = '<button class="btn ok small" data-action="unblacklist" data-id="' + esc(c.client_id) + '">解除拉黑</button> ' +
+                '<button class="btn small" data-action="delete" data-id="' + esc(c.client_id) + '">删除</button>';
+    } else {
+      actions = '<button class="btn ok small" data-action="authorize" data-id="' + esc(c.client_id) + '">重新授权</button> ' +
+                '<button class="btn danger small" data-action="blacklist" data-id="' + esc(c.client_id) + '">拉黑</button> ' +
+                '<button class="btn small" data-action="delete" data-id="' + esc(c.client_id) + '">删除</button>';
+    }
+    const active = c.active ? ' <span class="badge green">活跃</span>' : "";
+    const mid = c.machine_id ? String(c.machine_id).slice(0, 12) + (String(c.machine_id).length > 12 ? "…" : "") : "-";
+    const reasonTip = c.blacklist_reason ? (' title="' + esc(c.blacklist_reason) + '"') : "";
+    return "<tr>" +
+      '<td class="mono">' + esc(c.client_id) + "</td>" +
+      "<td><strong>" + esc(c.hostname || "-") + "</strong></td>" +
+      '<td class="mono"' + reasonTip + ">" + esc(mid) + "</td>" +
+      "<td>" + esc(c.username || "-") + "</td>" +
+      "<td>" + esc(c.ip || "-") + "</td>" +
+      "<td>" + statusBadge(c.status) + active + "</td>" +
+      "<td>" + ago(c.last_seen) + "</td>" +
+      "<td>" + fmtTime(c.created_at) + "</td>" +
+      "<td>" + actions + "</td>" +
+    "</tr>";
+  }).join("") : '<tr><td colspan="9" class="empty">暂无电脑接入记录</td></tr>';
+
+  const nodes = data.nodes || [];
+  $("nodesBody").innerHTML = nodes.length ? nodes.map(n => {
+    const online = n.online ? '<span class="badge green"><i class="dot"></i>在线</span>' : '<span class="badge gray"><i class="dot"></i>离线</span>';
+    const help = n.help_requested ? ' <span class="badge amber">主动申请协助</span>' : "";
+    const direct = n.direct_managed ? '<span class="badge purple">直管（免确认）</span>' : '<span class="hint">-</span>';
+    const directBtn = n.direct_managed
+      ? '<button class="btn small" data-kind="node" data-action="direct" data-next="0" data-id="' + esc(n.node_id) + '">取消直管</button> '
+      : '<button class="btn purple small" data-kind="node" data-action="direct" data-next="1" data-id="' + esc(n.node_id) + '">设为直管</button> ';
+    const nodeActions =
+      directBtn +
+      '<button class="btn small" data-kind="node" data-action="reset-token" data-id="' + esc(n.node_id) + '">重置接入码</button> ' +
+      '<button class="btn danger small" data-kind="node" data-action="delete" data-id="' + esc(n.node_id) + '">删除</button>';
+    return "<tr>" +
+      '<td class="mono">' + esc(n.node_id) + "</td>" +
+      "<td><strong>" + esc(n.name || "-") + "</strong></td>" +
+      "<td>" + esc((n.employee_name || "-") + (n.department ? " / " + n.department : "")) + "</td>" +
+      "<td>" + online + "</td>" +
+      "<td>" + direct + "</td>" +
+      "<td>" + esc(n.hostname || "-") + "</td>" +
+      "<td>" + esc(n.ip || "-") + "</td>" +
+      "<td>" + (help || '<span class="hint">-</span>') + "</td>" +
+      "<td>" + nodeActions + "</td>" +
+    "</tr>";
+  }).join("") : '<tr><td colspan="9" class="empty">暂无桌面节点</td></tr>';
+
+  renderAudits(data.audits || []);
+
+  const origin = window.location.origin;
+  const cmd = 'powershell -NoProfile -ExecutionPolicy Bypass -Command "iwr ' + origin + '/download/Register-DeskOpsMcp.ps1 -UseBasicParsing -OutFile $env:TEMP\\Register-Mcp.ps1; & $env:TEMP\\Register-Mcp.ps1"';
+  latestOneLiner = cmd;
+  const deptName = latestBrand.support_dept || "运维中心";
+  $("promptSentence").innerHTML = "在需要接入的电脑上，对 WorkBuddy 说：<strong>请执行下面这条 PowerShell 命令，把本机接入" + esc(latestBrand.name) + " MCP：</strong>" + '<br><span class="hint">脚本提交后需管理员在「电脑 MCP 授权」点击授权通过，本机才会自动完成配置；未授权或已拉黑的电脑无法调用 MCP。</span>';
+  $("oneLiner").textContent = cmd;
+  if ($("auditEvent").options.length <= 1) {
+    Object.keys(EVENT_LABELS).forEach(k => {
+      const opt = document.createElement("option");
+      opt.value = k;
+      opt.textContent = EVENT_LABELS[k];
+      $("auditEvent").appendChild(opt);
+    });
+  }
+}
+async function loadHelpFormConfig() {
+  try {
+    const res = await fetch("/api/admin/help-form");
+    if (res.status === 401) { clearInterval(refreshTimer); refreshTimer = null; showLogin(); return; }
+    const data = await res.json();
+    if (res.ok) renderHelpFormConfig(data);
+  } catch (e) {}
+}
+function renderHelpFormConfig(f) {
+  if (!f) return;
+  helpFormConfigData = f;
+  $("hfTitle").value = f.title || "";
+  $("hfPrompt").value = f.prompt || "";
+  $("hfDescLabel").value = f.desc_label || "";
+  $("hfTip").value = f.tip || "";
+  $("hfConsent").value = f.consent_text || "";
+  $("hfConsentRequired").checked = f.consent_required !== false;
+  $("hfDescEnabled").checked = !!f.desc_enabled;
+  $("hfDescRequired").checked = !!f.desc_required;
+  $("hfOtherRequireDesc").checked = !!f.other_require_desc;
+  const types = f.types || [];
+  $("helpTypeBody").innerHTML = types.length ? types.map(t => (
+    '<tr data-hid="' + Number(t.id) + '">' +
+      '<td class="mono">' + Number(t.id) + '</td>' +
+      '<td><input class="input" id="htName-' + Number(t.id) + '" value="' + esc(t.name) + '" style="width:100%"></td>' +
+      '<td><input type="checkbox" id="htEnabled-' + Number(t.id) + '"' + (t.enabled ? ' checked' : '') + '></td>' +
+      '<td><input type="checkbox" id="htReqDesc-' + Number(t.id) + '"' + (t.requires_desc ? ' checked' : '') + '></td>' +
+      '<td><input class="input" id="htSort-' + Number(t.id) + '" type="number" value="' + Number(t.sort_order || 0) + '" style="width:80px"></td>' +
+      '<td><button class="btn blue small" onclick="saveHelpType(' + Number(t.id) + ')">保存</button> ' +
+          '<button class="btn danger small" onclick="deleteHelpType(' + Number(t.id) + ')">删除</button></td>' +
+    '</tr>'
+  )).join("") : '<tr><td colspan="6" class="empty">暂无问题类型，点击「新增问题类型」添加</td></tr>';
+}
+async function saveHelpFormSettings() {
+  const body = {
+    title: $("hfTitle").value.trim(),
+    prompt: $("hfPrompt").value.trim(),
+    desc_label: $("hfDescLabel").value.trim(),
+    tip: $("hfTip").value.trim(),
+    consent_text: $("hfConsent").value.trim(),
+    consent_required: $("hfConsentRequired").checked,
+    desc_enabled: $("hfDescEnabled").checked,
+    desc_required: $("hfDescRequired").checked,
+    other_require_desc: $("hfOtherRequireDesc").checked
+  };
+  if (!body.title || !body.prompt) { showToast("弹窗标题和顶部提示语不能为空"); return; }
+  try {
+    const res = await fetch("/api/admin/help-form", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    if (res.status === 401) { showLogin(); return; }
+    const data = await res.json();
+    if (!res.ok) { showToast(data.error || "保存失败"); return; }
+    renderHelpFormConfig(data);
+    showToast("表单设置已保存，员工端下次打开弹窗即生效");
+  } catch (e) { showToast("保存失败：" + e.message); }
+}
+async function addHelpType() {
+  const name = prompt("请输入新增的问题类型名称：", "");
+  if (name === null) return;
+  const nm = name.trim();
+  if (!nm) { showToast("问题类型名称不能为空"); return; }
+  try {
+    const res = await fetch("/api/admin/help-problem-types", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: nm, enabled: true, requires_desc: false }) });
+    if (res.status === 401) { showLogin(); return; }
+    const data = await res.json();
+    if (!res.ok) { showToast(data.error || "新增失败"); return; }
+    renderHelpFormConfig(data);
+    showToast("已新增问题类型：" + nm);
+  } catch (e) { showToast("新增失败：" + e.message); }
+}
+async function saveHelpType(id) {
+  const name = $("htName-" + id).value.trim();
+  const enabled = $("htEnabled-" + id).checked;
+  const requires_desc = $("htReqDesc-" + id).checked;
+  const sort_order = Number($("htSort-" + id).value || 0);
+  if (!name) { showToast("问题类型名称不能为空"); return; }
+  try {
+    const res = await fetch("/api/admin/help-problem-types/" + id, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, enabled, requires_desc, sort_order }) });
+    if (res.status === 401) { showLogin(); return; }
+    const data = await res.json();
+    if (!res.ok) { showToast(data.error || "保存失败"); return; }
+    renderHelpFormConfig(data);
+    showToast("问题类型已保存");
+  } catch (e) { showToast("保存失败：" + e.message); }
+}
+async function deleteHelpType(id) {
+  const types = (helpFormConfigData && helpFormConfigData.types) || [];
+  const item = types.find(x => Number(x.id) === Number(id));
+  const name = item ? item.name : ("#" + id);
+  if (!confirm("确认删除问题类型「" + name + "」吗？删除后员工端将不再显示（已提交的历史记录不受影响）。")) return;
+  try {
+    const res = await fetch("/api/admin/help-problem-types/" + id, { method: "DELETE" });
+    if (res.status === 401) { showLogin(); return; }
+    const data = await res.json();
+    if (!res.ok) { showToast(data.error || "删除失败"); return; }
+    renderHelpFormConfig(data);
+    showToast("问题类型已删除");
+  } catch (e) { showToast("删除失败：" + e.message); }
+}
+let helpNodeMap = {};
+function renderHelpRequests(list) {
+  helpNodeMap = {};
+  const dept = latestBrand.support_dept || "运维中心";
+  if (!list.length) {
+    $("helpWrap").innerHTML = '<div class="approved-note">当前没有待处理的员工协助申请。员工在电脑托盘右键点「申请' + esc(dept) + ' AI 协助」后，会填写问题类型和描述，这里会立即出现卡片并钉钉提醒。</div>';
+    return;
+  }
+  $("helpWrap").innerHTML = '<div class="pending-grid">' + list.map(h => {
+    const who = [h.employee_name || h.user || "-", h.department || ""].filter(Boolean).join(" / ");
+    helpNodeMap[String(h.id)] = h.node_id;
+    const clickCopy = 'onclick="copyHelpNodeId(' + Number(h.id) + ')" title="点击复制带服务名的协助说明"';
+    return '<div class="pending-card" style="cursor:pointer" ' + clickCopy + '>' +
+      '<div class="title"><span>' + esc(h.name || h.hostname || h.node_id) + ' <span class="mono">' + esc(h.node_id) + '</span></span><span class="badge red">待处理</span></div>' +
+      '<div class="meta">' +
+        '申请编号：#' + esc(h.id) + ' · ' + ago(h.created_at) + '<br>' +
+        '员工：' + esc(who || "-") + '<br>' +
+        '主机/IP：' + esc(h.hostname || "-") + ' / ' + esc(h.ip || "-") + ' · ' + (h.online ? '<span style="color:#067647">在线</span>' : '<span style="color:#b42318">离线</span>') + '<br>' +
+        '问题类型：<strong>' + esc(h.problem_type || "未选择") + '</strong><br>' +
+        '问题描述：<span>' + esc(h.note || "员工未填写描述") + '</span>' +
+      '</div>' +
+      '<div class="actions">' +
+        '<button class="btn blue small" onclick="event.stopPropagation();copyHelpNodeId(' + Number(h.id) + ')">复制协助说明</button>' +
+        '<button class="btn ok small" data-kind="help" data-action="handled" data-id="' + esc(h.id) + '" onclick="event.stopPropagation()">标记已处理</button>' +
+      '</div>' +
+    '</div>';
+  }).join("") + '</div>';
+}
+async function copyHelpNodeId(id) {
+  const nodeId = helpNodeMap[String(id)] || "";
+  if (!nodeId) return;
+  const text = buildHelpText(nodeId);
+  try {
+    await navigator.clipboard.writeText(text);
+    showToast("已复制协助说明：" + text);
+  } catch (e) {
+    window.prompt("请手动复制协助说明：", text);
+  }
+}
+function renderEnrollments(list) {
+  const pending = list.filter(x => x.status === "pending");
+  if (!pending.length) {
+    $("enrollWrap").innerHTML = '<div class="approved-note">暂无待审核的员工电脑。员工电脑运行 DeskOpsAgent.exe 后会自动注册到这里。</div>';
+    return;
+  }
+  $("enrollWrap").innerHTML = '<div class="pending-grid">' + pending.map(e => (
+    '<div class="pending-card">' +
+      '<div class="title"><span>' + esc(e.hostname || e.node_id) + '</span><span class="badge amber">待审核</span></div>' +
+      '<div class="meta">' +
+        '注册编号：<span class="mono">' + esc(e.reg_id) + '</span><br>' +
+        '预分配节点：<span class="mono">' + esc(e.node_id) + '</span><br>' +
+        '登录用户：' + esc(e.username || "-") + '<br>' +
+        '系统：' + esc(e.os || "-") + ' · IP：' + esc(e.ip || "-") + '<br>' +
+        '申请时间：' + ago(e.created_at) +
+      '</div>' +
+      '<div class="actions">' +
+        '<button class="btn ok small" data-kind="enrollment" data-action="approve" data-id="' + esc(e.reg_id) + '">允许接入</button>' +
+        '<button class="btn danger small" data-kind="enrollment" data-action="reject" data-id="' + esc(e.reg_id) + '">拒绝</button>' +
+      '</div>' +
+    '</div>'
+  )).join("") + '</div>';
+}
+function sessionBadge(status) {
+  const map = {
+    pending: ["amber", "等待员工确认"],
+    accepted: ["green", "协助中"],
+    denied: ["red", "员工拒绝"],
+    expired: ["gray", "已过期"],
+    closed: ["gray", "已结束"]
+  };
+  const it = map[status] || ["gray", status];
+  return '<span class="badge ' + it[0] + '"><i class="dot"></i>' + esc(it[1]) + "</span>";
+}
+function renderSessions(list) {
+  $("sessionsBody").innerHTML = list.length ? list.map(x => {
+    const active = x.status === "pending" || x.status === "accepted";
+    const remain = active ? Math.max(0, Math.floor((x.expires_at || 0) - Date.now() / 1000)) : 0;
+    const remainText = active ? Math.floor(remain / 60) + " 分 " + (remain % 60) + " 秒" : "-";
+    const who = [x.node_name || "", x.employee_name || ""].filter(Boolean).join(" / ");
+    const hasResult = !!(x.result_problem || x.result_solution);
+    const resultHtml = hasResult
+      ? '<span class="badge green"><i class="dot"></i>已反馈</span><div class="hint" title="问题：' + esc(x.result_problem || "") + '&#10;成因：' + esc(x.result_cause || "") + '&#10;解决：' + esc(x.result_solution || "") + '">' + esc((x.result_solution || "").slice(0, 18)) + '</div>'
+      : '<span class="hint">未反馈</span>';
+    let action = "";
+    if (x.status !== "pending") action += '<button class="btn blue small" data-kind="session" data-action="result" data-id="' + esc(x.id) + '">发送结果</button> ';
+    if (active) action += '<button class="btn danger small" data-kind="session" data-action="close" data-id="' + esc(x.id) + '">结束会话</button>';
+    if (!action) action = '<span class="hint">-</span>';
+    return "<tr>" +
+      '<td class="mono">' + esc(x.id) + "</td>" +
+      "<td><strong>" + esc(x.node_id) + "</strong>" + (who ? '<div class="hint">' + esc(who) + "</div>" : "") + "</td>" +
+      "<td>" + esc(x.requester || "-") + "</td>" +
+      '<td class="hint">' + esc(x.reason || "-") + "</td>" +
+      "<td>" + sessionBadge(x.status) + "</td>" +
+      "<td>" + (x.actions_count || 0) + "</td>" +
+      "<td>" + fmtTime(x.created_at) + "</td>" +
+      "<td>" + remainText + "</td>" +
+      "<td>" + resultHtml + "</td>" +
+      "<td>" + action + "</td>" +
+    "</tr>";
+  }).join("") : '<tr><td colspan="10" class="empty">暂无协助会话记录</td></tr>';
+}
+function renderAudits(audits) {
+  $("auditCount").textContent = audits.length ? ("共 " + audits.length + " 条") : "";
+  $("auditBody").innerHTML = audits.length ? audits.map(a => {
+    let detail = a.detail || "";
+    try {
+      const obj = JSON.parse(detail);
+      detail = Object.keys(obj).filter(k => k !== "operator" && k !== "node_id" && k !== "session_id" && k !== "action_id").map(k => k + "=" + (typeof obj[k] === "object" ? JSON.stringify(obj[k]) : obj[k])).join("  ");
+    } catch (e) {}
+    if (detail.length > 130) detail = detail.slice(0, 130) + "…";
+    const target = a.node_id || a.session_id || a.action_id || "";
+    return "<tr>" +
+      "<td>" + fmtTime(a.ts) + "</td>" +
+      "<td>" + esc(EVENT_LABELS[a.event] || a.event) + "</td>" +
+      "<td>" + esc(a.operator || "-") + "</td>" +
+      '<td class="mono">' + esc(target || "-") + "</td>" +
+      '<td class="hint">' + esc(detail || "-") + "</td>" +
+    "</tr>";
+  }).join("") : '<tr><td colspan="5" class="empty">没有符合条件的审计记录</td></tr>';
+}
+async function searchAudits() {
+  const q = $("auditQ").value.trim();
+  const event = $("auditEvent").value;
+  const params = new URLSearchParams();
+  if (q) params.set("q", q);
+  if (event) params.set("event", event);
+  params.set("limit", "150");
+  try {
+    const res = await fetch("/api/admin/audits?" + params.toString());
+    if (res.status === 401) { clearInterval(refreshTimer); refreshTimer = null; showLogin(); return; }
+    const data = await res.json();
+    if (!res.ok) { showToast(data.error || "查询失败"); return; }
+    renderAudits(data.audits || []);
+  } catch (e) { showToast("查询失败：" + e.message); }
+}
+function clearAuditSearch() {
+  $("auditQ").value = "";
+  $("auditEvent").value = "";
+  loadOverview();
+}
+function toggleNodeForm() {
+  const el = $("nodeForm");
+  el.style.display = el.style.display === "none" ? "grid" : "none";
+}
+async function createNode() {
+  const body = {
+    node_id: $("newNodeId").value.trim(),
+    name: $("newNodeName").value.trim(),
+    employee_name: $("newNodeEmployee").value.trim(),
+    department: $("newNodeDept").value.trim()
+  };
+  if (!body.node_id || !body.name) { showToast("请填写节点 ID 和电脑名称"); return; }
+  try {
+    const res = await fetch("/api/admin/nodes", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body)
+    });
+    if (res.status === 401) { showLogin(); return; }
+    const data = await res.json();
+    if (!res.ok) { showToast(data.error || "创建失败"); return; }
+    $("newNodeId").value = "";
+    $("newNodeName").value = "";
+    $("newNodeEmployee").value = "";
+    $("newNodeDept").value = "";
+    $("nodeForm").style.display = "none";
+    showSecret("节点创建成功 · " + data.node_id, "接入码只显示一次，请立即复制。服务器地址：" + data.ws_url, data.access_token);
+    loadOverview();
+  } catch (e) { showToast("创建失败：" + e.message); }
+}
+let secretValueText = "";
+function showSecret(title, hint, value) {
+  secretValueText = value || "";
+  $("secretTitle").textContent = title;
+  $("secretHint").textContent = hint || "";
+  $("secretValue").textContent = secretValueText;
+  $("secretModal").style.display = "flex";
+}
+function closeSecret() {
+  secretValueText = "";
+  $("secretValue").textContent = "";
+  $("secretModal").style.display = "none";
+}
+async function copySecret() {
+  if (!secretValueText) return;
+  try {
+    await navigator.clipboard.writeText(secretValueText);
+    showToast("已复制");
+  } catch (e) {
+    showToast("复制失败，请手动选中复制");
+  }
+}
+async function rotateMcpToken() {
+  if (!confirm("确认轮换服务端 MCP 主 Token 吗？旧主 Token 会立即失效（已授权的电脑不受影响）。")) return;
+  try {
+    const res = await fetch("/api/admin/rotate-mcp-token", { method: "POST" });
+    if (res.status === 401) { showLogin(); return; }
+    const data = await res.json();
+    if (!res.ok) { showToast(data.error || "轮换失败"); return; }
+    showSecret("MCP 主 Token 已轮换", "旧主 Token 已立即失效；请妥善保存新的主 Token，此 Token 只显示这一次。", data.mcp_token);
+    loadOverview();
+  } catch (e) { showToast("轮换失败：" + e.message); }
+}
+async function copyCommand() {
+  if (!latestOneLiner) return;
+  try {
+    await navigator.clipboard.writeText(latestOneLiner);
+    showToast("已复制命令");
+  } catch (e) {
+    showToast("复制失败，请手动选中复制");
+  }
+}
+function renderBrandForm(bf, rs, tpl) {
+  if (!bf) return;
+  brandConfigLoaded = true;
+  $("brandName").value = bf.brand_name || "";
+  $("brandShort").value = bf.brand_short || "";
+  $("companyName").value = bf.company_name || "";
+  $("supportDept").value = bf.support_dept || "";
+  $("brandPrimary").value = bf.brand_primary || "#1D4ED8";
+  $("brandLogoUrl").value = bf.brand_logo_url || "";
+  $("brandFooter").value = bf.brand_footer || "";
+  $("copyHelpText").value = bf.copy_help_text || "";
+  if (rs) {
+    $("cbAdminAutostart").checked = !!rs.admin_autostart;
+    $("cbAgentAutostart").checked = !!rs.agent_autostart;
+  }
+  renderTemplateStatus(tpl || {});
+}
+function renderTemplateStatus(tpl) {
+  const parts = [];
+  if (tpl.agent) parts.push("员工端模板：" + (tpl.agent.available ? "已就绪" : "未上传"));
+  if (tpl.admin) parts.push("管理端模板：" + (tpl.admin.available ? "已就绪" : "未上传"));
+  const el = $("templateStatus");
+  if (el) el.textContent = parts.join(" · ") || "-";
+}
+function renderBuilds(builds, tpl) {
+  renderTemplateStatus(tpl || {});
+  const body = $("buildsBody");
+  if (!body) return;
+  const kindMap = { agent: "员工端", admin: "管理端" };
+  body.innerHTML = builds.length ? builds.map(b => {
+    const kb = Math.max(1, Math.round((b.size || 0) / 1024));
+    const dl = window.location.origin + (b.download_path || ("/download/build/" + b.id));
+    return "<tr>" +
+      '<td><span class="badge ' + (b.kind === "agent" ? "blue" : "purple") + '">' + esc(kindMap[b.kind] || b.kind) + "</span></td>" +
+      '<td class="mono">' + esc(b.filename) + "</td>" +
+      "<td>" + esc(b.brand_name || "-") + "</td>" +
+      '<td class="mono">' + esc(b.server_url || "-") + "</td>" +
+      "<td>" + kb + " KB</td>" +
+      "<td>" + fmtTime(b.created_at) + "</td>" +
+      '<td><a class="btn blue small" href="' + esc(b.download_path || ("/download/build/" + b.id)) + '" target="_blank">下载</a> ' +
+      '<button class="btn small" onclick="copyBuildLink(\'' + esc(dl) + '\')">复制下载链</button> ' +
+      '<button class="btn danger small" onclick="deleteBuild(\'' + esc(b.id) + '\')">删除</button></td>' +
+    "</tr>";
+  }).join("") : '<tr><td colspan="7" class="empty">尚未生成客户端安装包；配置好品牌后点击「一键生成员工端 / 管理端」</td></tr>';
+}
+async function saveBrandSettings() {
+  const payload = {
+    brand_name: $("brandName").value.trim(),
+    brand_short: $("brandShort").value.trim(),
+    company_name: $("companyName").value.trim(),
+    support_dept: $("supportDept").value.trim(),
+    brand_primary: $("brandPrimary").value.trim(),
+    brand_logo_url: $("brandLogoUrl").value.trim(),
+    brand_footer: $("brandFooter").value.trim(),
+    copy_help_text: $("copyHelpText").value.trim(),
+    admin_autostart: $("cbAdminAutostart").checked,
+    agent_autostart: $("cbAgentAutostart").checked,
+    auto_build: $("cbAutoBuild").checked
+  };
+  try {
+    const res = await fetch("/api/admin/brand", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+    if (res.status === 401) { clearInterval(refreshTimer); refreshTimer = null; showLogin(); return; }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) { showToast(data.error || "保存失败"); return; }
+    if (data.public_brand) applyBrandUI(data.public_brand);
+    if (data.brand) { latestBrandFull = data.brand; renderBrandForm(data.brand, data.runtime_settings || {}); }
+    let msg = data.message || "品牌配置已保存";
+    if (data.warnings && data.warnings.length) msg += "（" + data.warnings.join("；") + "）";
+    showToast(msg);
+    await loadOverview();
+  } catch (e) { showToast("保存失败：" + e.message); }
+}
+async function buildClient(kind) {
+  try {
+    const res = await fetch("/api/admin/builds", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ kind }) });
+    if (res.status === 401) { clearInterval(refreshTimer); refreshTimer = null; showLogin(); return; }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) { showToast(data.error || "生成失败"); return; }
+    showToast(data.message || "客户端已生成");
+    await loadOverview();
+  } catch (e) { showToast("生成失败：" + e.message); }
+}
+async function deleteBuild(id) {
+  if (!confirm("确认删除这个客户端安装包吗？已分发出去的 exe 不受影响。")) return;
+  try {
+    const res = await fetch("/api/admin/builds/" + encodeURIComponent(id), { method: "DELETE" });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) { showToast(data.error || "删除失败"); return; }
+    showToast("已删除");
+    await loadOverview();
+  } catch (e) { showToast("删除失败：" + e.message); }
+}
+async function copyBuildLink(url) {
+  try { await navigator.clipboard.writeText(url); showToast("已复制下载链接"); }
+  catch (e) { window.prompt("请手动复制下载链接：", url); }
+}
+document.addEventListener("click", async function (e) {
+  const btn = e.target.closest("[data-action]");
+  if (!btn) return;
+  const id = btn.getAttribute("data-id");
+  const action = btn.getAttribute("data-action");
+  const kind = btn.getAttribute("data-kind") || "client";
+  const labels = { authorize: "授权通过", reject: "拒绝", revoke: "吊销", blacklist: "拉黑", unblacklist: "解除拉黑", "delete": "删除", "reset-token": "重置接入码", approve: "允许接入", close: "结束会话", handled: "标记已处理" };
+  if (action === "blacklist") {
+    const reason = prompt("确认拉黑 " + id + "？\n拉黑后该电脑及机器指纹立即禁止接入 MCP，重跑接入脚本也会被拒绝；请填写拉黑原因：", "存在滥用/盗用风险");
+    if (reason === null) return;
+    bodyObj = { reason: reason.trim() || "管理员手动拉黑" };
+    btn.disabled = true;
+    try {
+      const res = await fetch("/api/admin/clients/" + encodeURIComponent(id) + "/blacklist", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(bodyObj)
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 401) { clearInterval(refreshTimer); refreshTimer = null; showLogin(); return; }
+      if (!res.ok) { showToast(data.error || "拉黑失败"); btn.disabled = false; return; }
+      showToast(data.message || "已拉黑");
+      await loadOverview();
+    } catch (err) { showToast("拉黑失败：" + err.message); btn.disabled = false; }
+    return;
+  }
+  if (action === "delete" || action === "revoke" || action === "reject" || action === "reset-token" || action === "close" || action === "unblacklist") {
+    let msg = "确认要对 " + id + " 执行「" + labels[action] + "」吗？";
+    if (action === "reset-token") msg += "\n重置后旧接入码立即失效，正在连接的员工端会被断开，需用新接入码重新录入。";
+    if (action === "close") msg += "\n结束会话后员工端会收到通知，正在执行的动作会被终止。";
+    if (action === "unblacklist") msg += "\n解除后该电脑恢复为「已吊销」，需再点「重新授权」才能接入 MCP。";
+    if (!confirm(msg)) return;
+  }
+  let bodyObj = null;
+  if (kind === "node" && action === "direct") {
+    const next = btn.getAttribute("data-next") === "1";
+    const dmDept = latestBrand.support_dept || "运维中心";
+    const msg = next
+      ? "确认将节点 " + id + " 设为「" + dmDept + "直管（免确认）」？\n\n开启后，" + dmDept + " AI 发起协助和敏感操作无需员工确认直接执行；员工端托盘会提示并仍可随时取消。"
+      : "确认取消节点 " + id + " 的「" + dmDept + "直管」？\n\n取消后，" + dmDept + " 发起协助和敏感操作恢复为需要员工确认。";
+    if (!confirm(msg)) return;
+    btn.disabled = true;
+    try {
+      const res = await fetch("/api/admin/nodes/" + encodeURIComponent(id) + "/direct-managed", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ direct_managed: next })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 401) { clearInterval(refreshTimer); refreshTimer = null; showLogin(); return; }
+      if (!res.ok) { showToast(data.error || "设置失败"); btn.disabled = false; return; }
+      showToast(data.message || (next ? "已设为直管（免确认）" : "已取消直管"));
+      await loadOverview();
+    } catch (err) { showToast("设置失败：" + err.message); btn.disabled = false; }
+    return;
+  }
+  if (kind === "session" && action === "result") {
+    const problem = prompt("【问题是什么】请用通俗语言说明员工遇到的问题：", "");
+    if (problem === null) return;
+    const cause = prompt("【怎么出现的】请说明故障原因或触发条件：", "");
+    if (cause === null) return;
+    const solution = prompt("【怎么解决的】请说明处理步骤和结果：", "");
+    if (solution === null) return;
+    if (!problem.trim() || !cause.trim() || !solution.trim()) { showToast("三项内容均需填写完整"); return; }
+    btn.disabled = true;
+    try {
+      const res = await fetch("/api/admin/sessions/" + encodeURIComponent(id) + "/result", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ problem: problem.trim(), cause: cause.trim(), solution: solution.trim() })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 401) { clearInterval(refreshTimer); refreshTimer = null; showLogin(); return; }
+      if (!res.ok) { showToast(data.error || "发送失败"); btn.disabled = false; return; }
+      showToast(data.sent ? "处理结果已发送，员工端会弹窗展示" : "结果已保存，但员工电脑当前离线，上线后可在客户端查看");
+      await loadOverview();
+    } catch (err) { showToast("发送失败：" + err.message); btn.disabled = false; }
+    return;
+  }
+  if (kind === "enrollment" && action === "approve") {
+    const emp = prompt("员工姓名（可留空，默认使用电脑登录用户名）：", "");
+    if (emp === null) return;
+    const dept = prompt("部门（可留空）：", "");
+    if (dept === null) return;
+    bodyObj = { employee_name: emp.trim(), department: dept.trim() };
+  }
+  btn.disabled = true;
+  try {
+    let url, method;
+    if (kind === "node") {
+      if (action === "delete") {
+        url = "/api/admin/nodes/" + encodeURIComponent(id);
+        method = "DELETE";
+      } else {
+        url = "/api/admin/nodes/" + encodeURIComponent(id) + "/" + action;
+        method = "POST";
+      }
+    } else if (kind === "help") {
+      url = "/api/admin/help-requests/" + encodeURIComponent(id) + "/handled";
+      method = "POST";
+    } else if (kind === "enrollment") {
+      url = "/api/admin/enrollments/" + encodeURIComponent(id) + (action === "delete" ? "" : "/" + action);
+      method = action === "delete" ? "DELETE" : "POST";
+    } else if (kind === "session") {
+      url = "/api/admin/sessions/" + encodeURIComponent(id) + "/close";
+      method = "POST";
+    } else {
+      url = "/api/admin/clients/" + encodeURIComponent(id) + "/" + action;
+      method = action === "delete" ? "DELETE" : "POST";
+    }
+    const fetchOpts = { method };
+    if (bodyObj) { fetchOpts.headers = { "Content-Type": "application/json" }; fetchOpts.body = JSON.stringify(bodyObj); }
+    const res = await fetch(url, fetchOpts);
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401) { clearInterval(refreshTimer); refreshTimer = null; showLogin(); return; }
+    if (!res.ok) {
+      showToast(data.error || "操作失败");
+      btn.disabled = false;
+      return;
+    }
+    if (data.access_token) {
+      showSecret(labels[action] + "成功 · " + id, "新的接入码只显示这一次，请立即复制给员工端。", data.access_token);
+    } else {
+      showToast(labels[action] + "成功");
+    }
+    await loadOverview();
+  } catch (err) {
+    showToast("操作失败：" + err.message);
+    btn.disabled = false;
+  }
+});
+$("password").addEventListener("keydown", function (e) {
+  if (e.key === "Enter") doLogin();
+});
+// 启动时先探测登录状态
+(async function () {
+  await loadPublicBrand();
+  try {
+    const res = await fetch("/api/admin/overview");
+    if (res.ok) {
+      const data = await res.json();
+      $("userPill").textContent = "管理员";
+      showApp();
+      render(data);
+    }
+  } catch (e) {}
+})();
+</script>
+</body>
+</html>
