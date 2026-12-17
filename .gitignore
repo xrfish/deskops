@@ -1,0 +1,17 @@
+__pycache__/
+*.pyc
+.venv/
+config.json
+data/
+logs/
+builds/
+*.db
+*.db-shm
+*.db-wal
+*.bak
+*.bak_*
+*.ppk
+.DS_Store
+Thumbs.db
+server/templates/*.exe
+!server/templates/*.exe.b64
