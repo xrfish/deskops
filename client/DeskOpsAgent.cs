@@ -41,7 +41,7 @@ namespace DeskOpsAgent
         public static string CopyHelpTemplate = "请通过{brand_name} MCP 查看节点 ID：{node_id} 的远程协助申请并接入协助。";
         public static bool AdminAutostart = true;
         public static bool AgentAutostart = true;
-        public static string Version = "0.7.0";
+        public static string Version = "0.8.0";
 
         public static void ApplyBrandDict(Dictionary<string, object> b)
         {
@@ -57,6 +57,28 @@ namespace DeskOpsAgent
             object v;
             if (b.TryGetValue("admin_autostart", out v) && v != null) AdminAutostart = Convert.ToBoolean(v);
             if (b.TryGetValue("agent_autostart", out v) && v != null) AgentAutostart = Convert.ToBoolean(v);
+        }
+
+        /// <summary>从服务端品牌配置加载 Logo 作为托盘图标；失败时返回 null，不影响原有图标。</summary>
+        public static Icon FetchLogoIcon()
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(LogoUrl)) return null;
+                using (WebClient wc = new WebClient())
+                {
+                    wc.Headers.Add("User-Agent", "DeskOpsAgent/" + Version);
+                    byte[] data = wc.DownloadData(LogoUrl);
+                    if (data == null || data.Length < 32) return null;
+                    using (MemoryStream ms = new MemoryStream(data))
+                    using (Bitmap bmp = new Bitmap(ms))
+                    using (Icon tmp = Icon.FromHandle(bmp.GetHicon()))
+                    {
+                        return (Icon)tmp.Clone();
+                    }
+                }
+            }
+            catch { return null; }
         }
 
         public static string T(string s)
@@ -1558,6 +1580,236 @@ try {
         }
     }
 
+    public class LocalCapability
+    {
+        public string PackId = "";
+        public string Name = "";
+        public string Version = "";
+        public string SpecJson = "{}";
+        public string AcceptedAt = "";
+    }
+
+    public class LocalCapabilityStep
+    {
+        public string Action = "";
+        public string Label = "";
+        public Dictionary<string, object> Params = new Dictionary<string, object>();
+        public bool ContinueOnError = false;
+    }
+
+    public class LocalCapabilityRule
+    {
+        public string PackId = "";
+        public string PackName = "";
+        public string Version = "";
+        public string RuleId = "";
+        public string Name = "";
+        public string Description = "";
+        public bool RequiresConfirm = true;
+        public List<LocalCapabilityStep> Steps = new List<LocalCapabilityStep>();
+    }
+
+    /// <summary>员工端本地已确认接收的能力包（规则集）仓库；未确认的包不会落盘，也不会执行。</summary>
+    public static class CapabilityStore
+    {
+        private static readonly object sync = new object();
+        private static bool loaded = false;
+        private static Dictionary<string, LocalCapability> items = new Dictionary<string, LocalCapability>();
+
+        private static string FilePath
+        {
+            get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DeskOpsAgent", "capabilities.json"); }
+        }
+
+        private static void Load()
+        {
+            if (loaded) return;
+            lock (sync)
+            {
+                if (loaded) return;
+                items = new Dictionary<string, LocalCapability>();
+                try
+                {
+                    if (File.Exists(FilePath))
+                    {
+                        string text = File.ReadAllText(FilePath, Encoding.UTF8);
+                        JavaScriptSerializer js = new JavaScriptSerializer();
+                        js.MaxJsonLength = 10 * 1024 * 1024;
+                        Dictionary<string, object> root = js.Deserialize<Dictionary<string, object>>(text);
+                        if (root != null)
+                        {
+                            foreach (KeyValuePair<string, object> kv in root)
+                            {
+                                Dictionary<string, object> d = kv.Value as Dictionary<string, object>;
+                                if (d == null) continue;
+                                LocalCapability c = new LocalCapability();
+                                c.PackId = kv.Key;
+                                c.Name = Helpers.DictStr(d, "name", kv.Key);
+                                c.Version = Helpers.DictStr(d, "version", "");
+                                c.SpecJson = Helpers.DictStr(d, "spec_json", "{}");
+                                c.AcceptedAt = Helpers.DictStr(d, "accepted_at", "");
+                                items[kv.Key] = c;
+                            }
+                        }
+                    }
+                }
+                catch { items = new Dictionary<string, LocalCapability>(); }
+                loaded = true;
+            }
+        }
+
+        private static void Save()
+        {
+            try
+            {
+                Dictionary<string, object> root = new Dictionary<string, object>();
+                foreach (KeyValuePair<string, LocalCapability> kv in items)
+                {
+                    Dictionary<string, object> d = new Dictionary<string, object>();
+                    d["name"] = kv.Value.Name;
+                    d["version"] = kv.Value.Version;
+                    d["spec_json"] = kv.Value.SpecJson;
+                    d["accepted_at"] = kv.Value.AcceptedAt;
+                    root[kv.Key] = d;
+                }
+                string dir = Path.GetDirectoryName(FilePath);
+                if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                JavaScriptSerializer js = new JavaScriptSerializer();
+                js.MaxJsonLength = 10 * 1024 * 1024;
+                File.WriteAllText(FilePath, js.Serialize(root), Encoding.UTF8);
+            }
+            catch { }
+        }
+
+        public static bool IsAccepted(string packId, string version)
+        {
+            Load();
+            lock (sync)
+            {
+                LocalCapability c;
+                return !string.IsNullOrEmpty(packId) && items.TryGetValue(packId, out c) && c.Version == version;
+            }
+        }
+
+        public static string[] AcceptedIds()
+        {
+            Load();
+            lock (sync) { return items.Keys.ToArray(); }
+        }
+
+        public static int Count
+        {
+            get { Load(); lock (sync) { return items.Count; } }
+        }
+
+        public static void Accept(string packId, string version, string name, string specJson)
+        {
+            Load();
+            lock (sync)
+            {
+                LocalCapability c = new LocalCapability();
+                c.PackId = packId;
+                c.Version = version;
+                c.Name = name;
+                c.SpecJson = string.IsNullOrEmpty(specJson) ? "{}" : specJson;
+                c.AcceptedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+                items[packId] = c;
+                Save();
+            }
+        }
+
+        public static void Remove(string packId)
+        {
+            Load();
+            lock (sync)
+            {
+                if (items.Remove(packId)) Save();
+            }
+        }
+
+        public static List<LocalCapability> ListAll()
+        {
+            Load();
+            lock (sync) { return items.Values.OrderBy(x => x.Name).ToList(); }
+        }
+
+        public static LocalCapabilityRule FindRule(string packId, string version, string ruleId)
+        {
+            Load();
+            LocalCapability cap = null;
+            lock (sync)
+            {
+                LocalCapability c;
+                if (items.TryGetValue(packId, out c) && c.Version == version) cap = c;
+            }
+            if (cap == null) return null;
+            try
+            {
+                JavaScriptSerializer js = new JavaScriptSerializer();
+                js.MaxJsonLength = 10 * 1024 * 1024;
+                Dictionary<string, object> spec = js.Deserialize<Dictionary<string, object>>(cap.SpecJson);
+                if (spec == null) return null;
+                bool requiresConfirm = true;
+                object rcObj;
+                if (spec.TryGetValue("requires_confirm", out rcObj) && rcObj != null)
+                {
+                    try { requiresConfirm = Convert.ToBoolean(rcObj); } catch { }
+                }
+                object rulesObj;
+                if (!spec.TryGetValue("rules", out rulesObj)) return null;
+                IEnumerable rules = rulesObj as IEnumerable;
+                if (rules == null || rulesObj is string) return null;
+                foreach (object ro in rules)
+                {
+                    Dictionary<string, object> rd = ro as Dictionary<string, object>;
+                    if (rd == null) continue;
+                    string rid = Helpers.DictStr(rd, "id", "");
+                    if (rid != ruleId) continue;
+                    LocalCapabilityRule rule = new LocalCapabilityRule();
+                    rule.PackId = packId;
+                    rule.PackName = cap.Name;
+                    rule.Version = version;
+                    rule.RuleId = rid;
+                    rule.Name = Helpers.DictStr(rd, "name", rid);
+                    rule.Description = Helpers.DictStr(rd, "description", "");
+                    rule.RequiresConfirm = requiresConfirm;
+                    object stepsObj;
+                    if (rd.TryGetValue("steps", out stepsObj))
+                    {
+                        IEnumerable steps = stepsObj as IEnumerable;
+                        if (steps != null && !(stepsObj is string))
+                        {
+                            foreach (object so in steps)
+                            {
+                                Dictionary<string, object> sd = so as Dictionary<string, object>;
+                                if (sd == null) continue;
+                                string act = Helpers.DictStr(sd, "action", "");
+                                if (string.IsNullOrEmpty(act)) continue;
+                                if (act == "dns_set_dhcp" || act == "dns_set_company") rule.RequiresConfirm = true;
+                                LocalCapabilityStep st = new LocalCapabilityStep();
+                                st.Action = act;
+                                st.Label = Helpers.DictStr(sd, "label", "");
+                                st.ContinueOnError = false;
+                                object coe;
+                                if (sd.TryGetValue("continue_on_error", out coe) && coe != null)
+                                {
+                                    try { st.ContinueOnError = Convert.ToBoolean(coe); } catch { }
+                                }
+                                object po;
+                                if (sd.TryGetValue("params", out po) && po is Dictionary<string, object>)
+                                    st.Params = (Dictionary<string, object>)po;
+                                rule.Steps.Add(st);
+                            }
+                        }
+                    }
+                    return rule;
+                }
+            }
+            catch { }
+            return null;
+        }
+    }
+
     public class TrayApp : ApplicationContext
     {
         private AgentConfig cfg;
@@ -1567,10 +1819,14 @@ try {
         private ToolStripMenuItem helpItem;
         private ToolStripMenuItem disconnectItem;
         private ToolStripMenuItem infoItem;
+        private ToolStripMenuItem syncCapItem;
+        private ToolStripMenuItem capInfoItem;
         private ToolStripMenuItem directItem;
         private Control invoker;
         private AgentClient client;
         private Icon iconOffline, iconOnline, iconBusy;
+        private Icon brandIcon = null;
+        private string brandIconUrl = "";
         private string currentSessionId = "";
         private string nodeTitle = "";
         private RemoteBannerForm remoteBanner;
@@ -1601,6 +1857,10 @@ try {
             disconnectItem.Click += delegate { DisconnectSession(); };
             infoItem = new ToolStripMenuItem("查看节点信息");
             infoItem.Click += delegate { ShowInfo(); };
+            syncCapItem = new ToolStripMenuItem("同步能力包（拉取/更新）");
+            syncCapItem.Click += delegate { SyncCapabilities(); };
+            capInfoItem = new ToolStripMenuItem("查看已接收能力包");
+            capInfoItem.Click += delegate { ShowCapabilitiesInfo(); };
             directItem = new ToolStripMenuItem(Brand.T("运维中心直管（免确认）"));
             directItem.CheckOnClick = false;
             directItem.Enabled = false;
@@ -1613,6 +1873,8 @@ try {
             menu.Items.Add(helpItem);
             menu.Items.Add(disconnectItem);
             menu.Items.Add(infoItem);
+            menu.Items.Add(syncCapItem);
+            menu.Items.Add(capInfoItem);
             menu.Items.Add(directItem);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(exitItem);
@@ -1639,13 +1901,92 @@ try {
             {
                 if (helpItem != null) helpItem.Text = Brand.HelpTitle;
                 if (directItem != null) directItem.Text = Brand.Dept + "直管（免确认）";
+                if (capInfoItem != null) capInfoItem.Text = "查看已接收能力包（" + CapabilityStore.Count + "）";
                 if (tray != null)
                 {
                     bool on = client != null && client.IsOnline;
                     tray.Text = Truncate(Brand.Name + "代理 - " + (on ? "在线" : "离线") + " - " + nodeTitle, 63);
                 }
+                if (Brand.LogoUrl != brandIconUrl)
+                {
+                    brandIconUrl = Brand.LogoUrl;
+                    ThreadPool.QueueUserWorkItem(delegate
+                    {
+                        Icon ic = Brand.FetchLogoIcon();
+                        Ui(delegate { brandIcon = ic; RefreshTrayIcon(); });
+                    });
+                }
             }
             catch { }
+        }
+
+        private void RefreshTrayIcon()
+        {
+            try
+            {
+                if (tray == null) return;
+                if (!string.IsNullOrEmpty(currentSessionId)) { tray.Icon = iconBusy; return; }
+                bool on = client != null && client.IsOnline;
+                if (on) tray.Icon = brandIcon != null ? brandIcon : iconOnline;
+                else tray.Icon = iconOffline;
+            }
+            catch { }
+        }
+
+        private void SyncCapabilities()
+        {
+            if (client == null || !client.IsOnline)
+            {
+                Balloon("当前离线", "需要先连接" + Brand.Dept + "服务器，才能同步能力包。", ToolTipIcon.Warning);
+                return;
+            }
+            client.RequestCapabilitySync();
+            Balloon("正在同步能力包", "已向" + Brand.Dept + "服务器请求最新能力包；如有待确认能力包会弹窗由您确认，未确认不会生效。", ToolTipIcon.Info);
+        }
+
+        private void ShowCapabilitiesInfo()
+        {
+            List<LocalCapability> list = CapabilityStore.ListAll();
+            StringBuilder sb = new StringBuilder();
+            if (list.Count == 0)
+            {
+                sb.Append("当前未接收任何能力包。\r\n\r\n管理员在管理后台下发后，托盘会弹出确认窗口；点击「接收并使用」后才会生效。\r\n也可右键托盘点「同步能力包」主动拉取。");
+            }
+            else
+            {
+                sb.Append("已接收并生效的能力包（" + list.Count + " 个）：\r\n\r\n");
+                foreach (LocalCapability c in list)
+                {
+                    sb.Append("• " + c.Name + "（" + c.PackId + "）v" + c.Version + "\r\n  接收时间：" + c.AcceptedAt + "\r\n");
+                }
+                sb.Append("\r\n未接收、已拒绝或已被管理员撤销的能力包不会在本机生效。");
+            }
+            MessageBox.Show(sb.ToString(), Brand.Name + " - 已接收能力包", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+
+        public bool AskCapability(string packId, string name, string version, string author, string description, string specSummary)
+        {
+            bool result = false;
+            try
+            {
+                invoker.Invoke(new Action(delegate
+                {
+                    string msg = Brand.Dept + " 管理后台请求向本机下发能力包（规则集）：\r\n\r\n"
+                        + "名称：" + name + "\r\n"
+                        + "ID：" + packId + "\r\n"
+                        + "版本：v" + version + "\r\n"
+                        + (string.IsNullOrEmpty(author) ? "" : "作者：" + author + "\r\n")
+                        + (string.IsNullOrEmpty(description) ? "" : "说明：" + description + "\r\n")
+                        + "\r\n包含规则：\r\n" + (string.IsNullOrEmpty(specSummary) ? "（无规则摘要）" : specSummary)
+                        + "\r\n\r\n只有点击「接收并使用」后，该能力包才会在本机生效；点击「暂不接收」或关闭窗口则不会生效，也不会保存到本机。\r\n\r\n是否接收？";
+                    using (ConfirmDialog f = new ConfirmDialog(Brand.Name + " - 能力包接收确认", msg, "接收并使用", "暂不接收", false))
+                    {
+                        result = (f.ShowDialog() == DialogResult.Yes);
+                    }
+                }));
+            }
+            catch { result = false; }
+            return result;
         }
 
         private static string Truncate(string s, int n)
@@ -1693,7 +2034,7 @@ try {
                 statusItem.Text = "状态：" + text;
                 tray.Text = Truncate(Brand.T("云枢桌面运维代理 - ") + (online ? "在线" : "离线") + " - " + nodeTitle, 63);
                 if (string.IsNullOrEmpty(currentSessionId))
-                    tray.Icon = online ? iconOnline : iconOffline;
+                    tray.Icon = online ? (brandIcon != null ? brandIcon : iconOnline) : iconOffline;
                 if (directItem != null) directItem.Enabled = online;
             });
         }
@@ -1788,7 +2129,7 @@ try {
                 else
                 {
                     if (remoteBanner != null) { try { remoteBanner.Close(); } catch { } remoteBanner = null; }
-                    tray.Icon = string.IsNullOrEmpty(currentSessionId) ? iconOnline : iconBusy;
+                    tray.Icon = string.IsNullOrEmpty(currentSessionId) ? (brandIcon != null ? brandIcon : iconOnline) : iconBusy;
                 }
             });
         }
@@ -1951,6 +2292,8 @@ try {
         private bool authErrorShown = false;
         private readonly object askLock = new object();
         private readonly HashSet<string> pendingAskSessions = new HashSet<string>();
+        private readonly object capOfferLock = new object();
+        private readonly HashSet<string> pendingCapOffers = new HashSet<string>();
         private readonly SemaphoreSlim actionLock = new SemaphoreSlim(1, 1);
         private DateTime connectedAt = DateTime.MinValue;
         private volatile string rdSessionId = "";
@@ -1992,6 +2335,23 @@ try {
             m["note"] = note ?? "";
             m["consent"] = consent;
             Task.Run((Func<Task>)(() => SendAsync(m, cts.Token)));
+        }
+
+        public void RequestCapabilitySync()
+        {
+            Task.Run(async delegate
+            {
+                try { await SendCapabilitySyncAsync(cts.Token); } catch { }
+            });
+        }
+
+        private async Task SendCapabilitySyncAsync(CancellationToken ct)
+        {
+            if (ws == null || ws.State != WebSocketState.Open) return;
+            Dictionary<string, object> m = new Dictionary<string, object>();
+            m["type"] = "capability_sync";
+            m["accepted"] = CapabilityStore.AcceptedIds();
+            await SendAsync(m, ct);
         }
 
         public void EndSessionByEmployee(string sessionId)
@@ -2310,6 +2670,7 @@ try {
                 tray.ApplyDirectManaged(dm, false);
                 tray.SetStatus(true, "在线" + (dm ? " · " + Brand.Dept + "直管" : ""));
                 tray.Balloon(Brand.Name + "代理", "已连接" + Brand.Dept + "服务器，节点 " + cfg.NodeId + " 在线。", ToolTipIcon.Info);
+                try { await SendCapabilitySyncAsync(ct); } catch { }
                 return;
             }
             if (type == "brand_update")
@@ -2340,6 +2701,33 @@ try {
                 try { dm = msg.ContainsKey("enabled") && Convert.ToBoolean(msg["enabled"]); } catch { }
                 tray.ApplyDirectManaged(dm, true);
                 tray.SetStatus(true, "在线" + (dm ? Brand.T(" · 运维中心直管") : ""));
+                return;
+            }
+            if (type == "capability_offer")
+            {
+                ProcessCapabilityOffer(msg, ct);
+                return;
+            }
+            if (type == "capability_revoke")
+            {
+                string revPackId = Helpers.DictStr(msg, "pack_id", "");
+                if (!string.IsNullOrEmpty(revPackId))
+                {
+                    CapabilityStore.Remove(revPackId);
+                    tray.ApplyBrandLabels();
+                    tray.Balloon("能力包已撤销", Helpers.DictStr(msg, "reason", "管理员已撤销能力包：" + revPackId), ToolTipIcon.Info);
+                }
+                return;
+            }
+            if (type == "capability_decision_ack")
+            {
+                bool ackOk = false;
+                try { ackOk = msg.ContainsKey("ok") && Convert.ToBoolean(msg["ok"]); } catch { }
+                if (!ackOk)
+                {
+                    string packIdAck = Helpers.DictStr(msg, "pack_id", "");
+                    tray.Balloon("能力包同步失败", Helpers.DictStr(msg, "error", "能力包确认未被服务端接受：" + packIdAck), ToolTipIcon.Warning);
+                }
                 return;
             }
             if (type == "session_request")
@@ -2469,11 +2857,225 @@ try {
             }
         }
 
+        private async Task SendCapabilityDecisionAsync(string packId, string version, bool accept, CancellationToken ct)
+        {
+            Dictionary<string, object> r = new Dictionary<string, object>();
+            r["type"] = "capability_decision";
+            r["pack_id"] = packId ?? "";
+            r["version"] = version ?? "";
+            r["accept"] = accept;
+            await SendAsync(r, ct);
+        }
+
+        private static string BuildCapabilitySummary(object specObj)
+        {
+            try
+            {
+                Dictionary<string, object> spec = specObj as Dictionary<string, object>;
+                if (spec == null) return "";
+                object rulesObj;
+                if (!spec.TryGetValue("rules", out rulesObj)) return "";
+                IEnumerable rules = rulesObj as IEnumerable;
+                if (rules == null || rulesObj is string) return "";
+                StringBuilder sb = new StringBuilder();
+                int idx = 0;
+                foreach (object ro in rules)
+                {
+                    Dictionary<string, object> rd = ro as Dictionary<string, object>;
+                    if (rd == null) continue;
+                    idx++;
+                    string rname = Helpers.DictStr(rd, "name", Helpers.DictStr(rd, "id", "规则" + idx));
+                    string rid = Helpers.DictStr(rd, "id", "");
+                    List<string> steps = new List<string>();
+                    object stepsObj;
+                    if (rd.TryGetValue("steps", out stepsObj))
+                    {
+                        IEnumerable en = stepsObj as IEnumerable;
+                        if (en != null && !(stepsObj is string))
+                        {
+                            foreach (object so in en)
+                            {
+                                Dictionary<string, object> sd = so as Dictionary<string, object>;
+                                if (sd == null) continue;
+                                string act = Helpers.DictStr(sd, "action", "");
+                                string lab = Helpers.DictStr(sd, "label", "");
+                                steps.Add(string.IsNullOrEmpty(lab) ? act : (lab + "(" + act + ")"));
+                            }
+                        }
+                    }
+                    sb.Append("• " + rname + " [" + rid + "]：" + string.Join(" → ", steps.ToArray()) + "\r\n");
+                }
+                return sb.ToString().TrimEnd();
+            }
+            catch { return ""; }
+        }
+
+        private void ProcessCapabilityOffer(Dictionary<string, object> msg, CancellationToken ct)
+        {
+            string packId = Helpers.DictStr(msg, "pack_id", "");
+            string version = Helpers.DictStr(msg, "version", "");
+            if (string.IsNullOrEmpty(packId) || string.IsNullOrEmpty(version)) return;
+            if (CapabilityStore.IsAccepted(packId, version))
+            {
+                Task.Run(async delegate
+                {
+                    try { await SendCapabilityDecisionAsync(packId, version, true, ct); } catch { }
+                });
+                return;
+            }
+            string key = packId + "@" + version;
+            lock (capOfferLock)
+            {
+                if (pendingCapOffers.Contains(key)) return;
+                pendingCapOffers.Add(key);
+            }
+            string name = Helpers.DictStr(msg, "name", packId);
+            string author = Helpers.DictStr(msg, "author", "");
+            string description = Helpers.DictStr(msg, "description", "");
+            object specObj = msg.ContainsKey("spec") ? msg["spec"] : null;
+            string specJson = "{}";
+            string summary = "";
+            try
+            {
+                JavaScriptSerializer js = new JavaScriptSerializer();
+                js.MaxJsonLength = 10 * 1024 * 1024;
+                specJson = js.Serialize(specObj);
+                summary = BuildCapabilitySummary(specObj);
+            }
+            catch { }
+            ClientWebSocket reqSock = ws;
+            Task.Run(async delegate
+            {
+                bool accept = false;
+                try
+                {
+                    accept = tray.AskCapability(packId, name, version, author, description, summary);
+                    if (accept)
+                    {
+                        CapabilityStore.Accept(packId, version, name, specJson);
+                        tray.ApplyBrandLabels();
+                    }
+                    if (reqSock == null || reqSock != ws)
+                    {
+                        // 连接已切换：本地已接收的包会在重连后的 capability_sync 中自动与服务端对齐
+                        if (accept) tray.Balloon("能力包已在本机接收", name + " v" + version + " 将在重新连接服务器后同步生效。", ToolTipIcon.Info);
+                        return;
+                    }
+                    await SendCapabilityDecisionAsync(packId, version, accept, ct);
+                    if (accept) tray.Balloon("能力包已接收并生效", name + " v" + version + " 已在本机生效，管理后台 AI 现在可以使用其中的规则。", ToolTipIcon.Info);
+                    else tray.Balloon("已暂不接收能力包", name + " v" + version + " 未在本机生效；如需启用，请在管理后台重新下发或托盘「同步能力包」后确认。", ToolTipIcon.Info);
+                }
+                catch { }
+                finally
+                {
+                    lock (capOfferLock) { pendingCapOffers.Remove(key); }
+                }
+            });
+        }
+
+        private async Task HandleCapabilityAction(Dictionary<string, object> msg, CancellationToken ct)
+        {
+            string actionId = Helpers.DictStr(msg, "action_id", "");
+            string sessionId = Helpers.DictStr(msg, "session_id", "");
+            string packId = Helpers.DictStr(msg, "capability_id", "");
+            string packVersion = Helpers.DictStr(msg, "pack_version", "");
+            string ruleId = Helpers.DictStr(msg, "rule_id", "");
+            Dictionary<string, object> result = new Dictionary<string, object>();
+            result["type"] = "action_result";
+            result["action_id"] = actionId;
+            result["session_id"] = sessionId;
+            LocalCapabilityRule rule = CapabilityStore.FindRule(packId, packVersion, ruleId);
+            if (rule == null || rule.Steps.Count == 0)
+            {
+                result["ok"] = false;
+                result["denied"] = true;
+                result["error"] = "本机未接收该能力包或版本/规则不一致（" + packId + " v" + packVersion + " / " + ruleId + "），拒绝执行";
+                await SendAsync(result, ct);
+                return;
+            }
+            bool needConfirm = rule.RequiresConfirm;
+            try
+            {
+                if (msg.ContainsKey("requires_confirm") && msg["requires_confirm"] != null && Convert.ToBoolean(msg["requires_confirm"])) needConfirm = true;
+            }
+            catch { }
+            if (needConfirm && tray.DirectManaged) result["direct_managed_auto_approved"] = true;
+            List<string> labels = new List<string>();
+            foreach (LocalCapabilityStep s in rule.Steps) labels.Add(string.IsNullOrEmpty(s.Label) ? s.Action : s.Label);
+            string confirmText = "执行能力包「" + rule.PackName + "」规则「" + rule.Name + "」：" + string.Join(" → ", labels.ToArray());
+            if (needConfirm && !tray.DirectManaged && !tray.AskAction("capability", confirmText))
+            {
+                result["ok"] = false;
+                result["denied"] = true;
+                result["error"] = "员工拒绝执行";
+                await SendAsync(result, ct);
+                return;
+            }
+            Stopwatch sw = Stopwatch.StartNew();
+            List<Dictionary<string, object>> stepResults = new List<Dictionary<string, object>>();
+            StringBuilder aggOut = new StringBuilder();
+            StringBuilder aggErr = new StringBuilder();
+            bool allOk = true;
+            string firstErr = "";
+            foreach (LocalCapabilityStep step in rule.Steps)
+            {
+                Dictionary<string, object> sr = new Dictionary<string, object>();
+                sr["action"] = step.Action;
+                sr["label"] = step.Label;
+                try
+                {
+                    string so = "";
+                    string se = "";
+                    object d = DoAction(step.Action, step.Params, out so, out se);
+                    sr["ok"] = true;
+                    sr["data"] = d;
+                    if (!string.IsNullOrEmpty(so))
+                    {
+                        sr["stdout"] = so;
+                        aggOut.AppendLine("[" + (string.IsNullOrEmpty(step.Label) ? step.Action : step.Label) + "] " + so);
+                    }
+                    if (!string.IsNullOrEmpty(se)) aggErr.AppendLine("[" + step.Action + "] " + se);
+                }
+                catch (Exception ex)
+                {
+                    sr["ok"] = false;
+                    sr["error"] = ex.Message;
+                    allOk = false;
+                    if (string.IsNullOrEmpty(firstErr)) firstErr = (string.IsNullOrEmpty(step.Label) ? step.Action : step.Label) + "：" + ex.Message;
+                    if (!step.ContinueOnError)
+                    {
+                        stepResults.Add(sr);
+                        break;
+                    }
+                }
+                stepResults.Add(sr);
+            }
+            Dictionary<string, object> data = new Dictionary<string, object>();
+            data["capability_id"] = packId;
+            data["capability_name"] = rule.PackName;
+            data["pack_version"] = packVersion;
+            data["rule_id"] = ruleId;
+            data["rule_name"] = rule.Name;
+            data["steps"] = stepResults;
+            result["ok"] = allOk;
+            if (!allOk) result["error"] = string.IsNullOrEmpty(firstErr) ? "能力包规则执行失败" : firstErr;
+            result["stdout"] = aggOut.ToString();
+            result["stderr"] = aggErr.ToString();
+            result["data"] = data;
+            result["duration_ms"] = (int)sw.ElapsedMilliseconds;
+            await SendAsync(result, ct);
+        }
+
         private async Task HandleAction(Dictionary<string, object> msg, CancellationToken ct)
         {
             string actionId = Helpers.DictStr(msg, "action_id", "");
             string sessionId = Helpers.DictStr(msg, "session_id", "");
             string action = Helpers.DictStr(msg, "action", "");
+            if (action == "capability")
+            {
+                await HandleCapabilityAction(msg, ct);
+                return;
+            }
             bool needConfirm = false;
             try { needConfirm = msg.ContainsKey("requires_confirm") && Convert.ToBoolean(msg["requires_confirm"]); } catch { }
             string confirmText = Helpers.DictStr(msg, "confirm_text", action);
