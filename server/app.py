@@ -12,27 +12,34 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import hmac
 import json
 import os
 import re
 import secrets
+import smtplib
 import sqlite3
+import ssl
 import struct
 import subprocess
 import threading
 import time
+import urllib.error
+import urllib.request
 import uuid
+from email.mime.text import MIMEText
+from email.utils import formataddr, formatdate
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 import uvicorn
 
-VERSION = "0.7.0"
+VERSION = "0.8.0"
 BASE = Path(
     os.environ.get("DESKOPS_HOME")
     or os.environ.get("HKOPS_HOME")
@@ -150,6 +157,47 @@ BUILD_KINDS = {
     "agent": {"template": "DeskOpsAgent.exe", "filename": "DeskOpsAgent", "label": "员工端"},
     "admin": {"template": "DeskOpsAdmin.exe", "filename": "DeskOpsAdmin", "label": "管理端"},
 }
+
+# 通知渠道默认配置：不内置任何厂商，全部由管理后台配置启用；支持钉钉/企业微信/飞书/邮件
+DEFAULT_NOTIFY_SETTINGS: Dict[str, Any] = {
+    "channels": {
+        "dingtalk": {
+            "enabled": False,
+            "mode": "webhook",
+            "webhook": "",
+            "secret": "",
+            "client_id": "",
+            "client_secret": "",
+            "robot_code": "",
+            "user_ids": "",
+        },
+        "wecom": {"enabled": False, "webhook": ""},
+        "feishu": {"enabled": False, "webhook": "", "secret": ""},
+        "email": {
+            "enabled": False,
+            "smtp_host": "",
+            "smtp_port": 465,
+            "security": "ssl",
+            "smtp_user": "",
+            "smtp_password": "",
+            "from_addr": "",
+            "to_addrs": "",
+            "subject_prefix": "",
+        },
+    }
+}
+
+# 能力包规则引擎允许编排的基础动作（只读诊断 + 需员工确认的 DNS 修复）；不接受任意命令行
+CAPABILITY_STEP_ACTIONS = (
+    "sys_info",
+    "net_diag",
+    "port_test",
+    "installed_apps",
+    "dns_flush",
+    "dns_set_dhcp",
+    "dns_set_company",
+)
+CAPABILITY_CONFIRM_ACTIONS = ("dns_set_dhcp", "dns_set_company")
 
 
 def init_db() -> None:
@@ -292,6 +340,31 @@ def init_db() -> None:
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL DEFAULT ''
             );
+            CREATE TABLE IF NOT EXISTS capability_packs (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                version TEXT NOT NULL DEFAULT '1.0.0',
+                description TEXT NOT NULL DEFAULT '',
+                author TEXT NOT NULL DEFAULT '',
+                spec_json TEXT NOT NULL DEFAULT '{}',
+                enabled INTEGER NOT NULL DEFAULT 1,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL,
+                created_by TEXT NOT NULL DEFAULT ''
+            );
+            CREATE TABLE IF NOT EXISTS node_capabilities (
+                node_id TEXT NOT NULL,
+                pack_id TEXT NOT NULL,
+                pack_name TEXT NOT NULL DEFAULT '',
+                pack_version TEXT NOT NULL DEFAULT '',
+                pack_spec_json TEXT NOT NULL DEFAULT '{}',
+                status TEXT NOT NULL DEFAULT 'pending',
+                pushed_at REAL NOT NULL,
+                decided_at REAL,
+                updated_at REAL NOT NULL,
+                PRIMARY KEY (node_id, pack_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_node_capabilities_status ON node_capabilities(status, node_id);
             """
         )
         # 兼容旧库自动补列
@@ -336,6 +409,10 @@ def init_db() -> None:
             DB.execute("INSERT OR IGNORE INTO settings(key,value) VALUES (?,?)", (k, v))
         for k, v in DEFAULT_BRAND_SETTINGS.items():
             DB.execute("INSERT OR IGNORE INTO settings(key,value) VALUES (?,?)", (k, v))
+        DB.execute(
+            "INSERT OR IGNORE INTO settings(key,value) VALUES (?,?)",
+            ("notify_settings", json.dumps(DEFAULT_NOTIFY_SETTINGS, ensure_ascii=False)),
+        )
         DB.commit()
 
 
@@ -378,13 +455,18 @@ def brand_footer_text() -> str:
 
 def public_brand() -> Dict[str, Any]:
     b = get_brand()
+    logo = str(b["brand_logo_url"] or "")
+    if logo.startswith("/"):
+        base = public_base_url()
+        if base:
+            logo = base + logo
     return {
         "name": b["brand_name"],
         "short_name": b["brand_short"] or b["brand_name"],
         "company_name": b["company_name"],
         "support_dept": b["support_dept"],
         "primary_color": b["brand_primary"],
-        "logo_url": b["brand_logo_url"],
+        "logo_url": logo,
         "footer": b["brand_footer"],
         "copy_help_text": b["copy_help_text"],
         "admin_autostart": b["admin_autostart"] == "1",
@@ -717,22 +799,306 @@ RD_LOCK = threading.Lock()
 RD_LAST_START: Dict[str, float] = {}
 
 
-def _send_dingtalk_admin(text: str) -> None:
-    sender = "/opt/dbmon/bin/dingtalk_robot_msg.py"
+# ---------------- 可配置通知渠道（钉钉 / 企业微信 / 飞书 / 邮件） ----------------
+NOTIFY_SECRET_KEYS = ("secret", "client_secret", "smtp_password")
+DINGTALK_TOKEN_CACHE: Dict[str, Any] = {}
+
+
+def _notify_channel_defaults() -> Dict[str, Dict[str, Any]]:
+    return {k: dict(v) for k, v in DEFAULT_NOTIFY_SETTINGS["channels"].items()}
+
+
+def get_notify_settings(mask_secrets: bool = False) -> Dict[str, Any]:
+    raw: Dict[str, Any] = {}
     try:
-        if os.path.exists(sender):
-            subprocess.run(
-                ["python3", sender, "--admin", text],
-                timeout=30,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
+        raw = json.loads(get_setting("notify_settings", "{}") or "{}")
     except Exception:
+        raw = {}
+    channels = _notify_channel_defaults()
+    src_channels = raw.get("channels") if isinstance(raw, dict) and isinstance(raw.get("channels"), dict) else {}
+    for ch, defaults in channels.items():
+        src = src_channels.get(ch) if isinstance(src_channels.get(ch), dict) else {}
+        for key, dv in defaults.items():
+            if key not in src:
+                continue
+            val = src[key]
+            if key == "enabled":
+                defaults[key] = bool(val)
+            elif key == "smtp_port":
+                try:
+                    defaults[key] = max(1, min(65535, int(val)))
+                except Exception:
+                    defaults[key] = int(dv)
+            else:
+                defaults[key] = str(val or "").strip()
+    out = {"channels": channels}
+    if mask_secrets:
+        dt = channels["dingtalk"]
+        dt["secret_configured"] = bool(dt.get("secret"))
+        dt["client_secret_configured"] = bool(dt.get("client_secret"))
+        dt["secret"] = ""
+        dt["client_secret"] = ""
+        fs = channels["feishu"]
+        fs["secret_configured"] = bool(fs.get("secret"))
+        fs["secret"] = ""
+        em = channels["email"]
+        em["smtp_password_configured"] = bool(em.get("smtp_password"))
+        em["smtp_password"] = ""
+    return out
+
+
+def _update_notify_settings(body: Dict[str, Any]) -> Dict[str, Any]:
+    old = get_notify_settings(False)
+    src_channels = body.get("channels") if isinstance(body.get("channels"), dict) else {}
+    new_channels: Dict[str, Dict[str, Any]] = {}
+    for ch, defaults in DEFAULT_NOTIFY_SETTINGS["channels"].items():
+        cur = dict(old["channels"].get(ch) or defaults)
+        src = src_channels.get(ch) if isinstance(src_channels.get(ch), dict) else {}
+        for key, dv in defaults.items():
+            if key not in src:
+                continue
+            val = src.get(key)
+            if key == "enabled":
+                cur[key] = bool(val)
+            elif key == "smtp_port":
+                try:
+                    cur[key] = max(1, min(65535, int(val)))
+                except Exception:
+                    raise RuntimeError("邮件 SMTP 端口必须是 1-65535 的整数")
+            elif key in NOTIFY_SECRET_KEYS:
+                sval = str(val or "").strip()
+                if not sval:
+                    continue  # 留空保持已保存的密钥/密码
+                cur[key] = "" if sval == "__CLEAR__" else sval[:2000]
+            else:
+                cur[key] = str(val or "").strip()[:2000]
+        if ch == "dingtalk" and cur.get("mode") not in ("webhook", "app"):
+            cur["mode"] = "webhook"
+        new_channels[ch] = cur
+
+    def _need_url(url: str, label: str) -> None:
+        if not re.match(r"^https?://[^\s]+$", url or ""):
+            raise RuntimeError("%s 需填写 http:// 或 https:// 开头的 Webhook 地址" % label)
+
+    dt = new_channels["dingtalk"]
+    if dt["enabled"]:
+        if dt["mode"] == "app":
+            for k, label in (("client_id", "钉钉 AppKey/ClientId"), ("client_secret", "钉钉 AppSecret"), ("robot_code", "钉钉 RobotCode"), ("user_ids", "钉钉接收人 UserId")):
+                if not dt.get(k):
+                    raise RuntimeError("启用钉钉企业内部机器人时，%s 不能为空" % label)
+        else:
+            _need_url(dt.get("webhook", ""), "钉钉群机器人 Webhook")
+    wc = new_channels["wecom"]
+    if wc["enabled"]:
+        _need_url(wc.get("webhook", ""), "企业微信机器人 Webhook")
+    fs = new_channels["feishu"]
+    if fs["enabled"]:
+        _need_url(fs.get("webhook", ""), "飞书机器人 Webhook")
+    em = new_channels["email"]
+    if em["enabled"]:
+        if not em.get("smtp_host"):
+            raise RuntimeError("启用邮件通知时，SMTP 服务器不能为空")
+        if not em.get("from_addr") or "@" not in em["from_addr"]:
+            raise RuntimeError("启用邮件通知时，发件人邮箱格式不正确")
+        if not em.get("to_addrs"):
+            raise RuntimeError("启用邮件通知时，收件人邮箱不能为空")
+        if em.get("security") not in ("ssl", "starttls", "none"):
+            em["security"] = "ssl"
+        if "@" not in em["to_addrs"].replace(";", ",").replace("\n", ","):
+            raise RuntimeError("启用邮件通知时，收件人邮箱格式不正确")
+
+    with DB_LOCK:
+        DB.execute(
+            "INSERT OR REPLACE INTO settings(key,value) VALUES (?,?)",
+            ("notify_settings", json.dumps({"channels": new_channels}, ensure_ascii=False)),
+        )
+        DB.commit()
+    return get_notify_settings(True)
+
+
+def _http_post_json(url: str, payload: Dict[str, Any], headers: Optional[Dict[str, str]] = None, timeout: int = 15) -> str:
+    data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    hdrs = {"Content-Type": "application/json; charset=utf-8", "User-Agent": "DeskOps/%s" % VERSION}
+    hdrs.update(headers or {})
+    req = urllib.request.Request(url, data=data, method="POST", headers=hdrs)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", "replace")[:300]
+        raise RuntimeError("HTTP %s: %s" % (exc.code, body))
+    except Exception as exc:
+        raise RuntimeError(str(exc))
+
+
+def _dingtalk_access_token(cfg: Dict[str, Any]) -> str:
+    cache_key = "%s|%s" % (cfg.get("client_id", ""), CFG.get("public_base_url", ""))
+    cached = DINGTALK_TOKEN_CACHE.get(cache_key) or {}
+    if cached.get("token") and cached.get("expire_at", 0) > time.time() + 60:
+        return str(cached["token"])
+    url = "https://oapi.dingtalk.com/gettoken?" + urlencode({
+        "appkey": cfg.get("client_id", ""),
+        "appsecret": cfg.get("client_secret", ""),
+    })
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "DeskOps/" + VERSION}), timeout=15) as resp:
+            raw = resp.read().decode("utf-8", "replace")
+    except Exception as exc:
+        raise RuntimeError("获取钉钉 access_token 失败：%s" % exc)
+    try:
+        data = json.loads(raw)
+    except Exception:
+        raise RuntimeError("获取钉钉 access_token 返回异常：%s" % raw[:200])
+    if data.get("errcode", 0) != 0 or not data.get("access_token"):
+        raise RuntimeError("获取钉钉 access_token 失败：%s" % (data.get("errmsg") or raw[:200]))
+    token = str(data["access_token"])
+    DINGTALK_TOKEN_CACHE[cache_key] = {
+        "token": token,
+        "expire_at": time.time() + int(data.get("expires_in") or 7200),
+    }
+    return token
+
+
+def _send_dingtalk(cfg: Dict[str, Any], title: str, text: str) -> None:
+    if cfg.get("mode") == "app":
+        token = _dingtalk_access_token(cfg)
+        user_ids = [x.strip() for x in re.split(r"[,;\s]+", str(cfg.get("user_ids") or "")) if x.strip()]
+        if not user_ids:
+            raise RuntimeError("钉钉接收人 UserId 为空")
+        raw = _http_post_json(
+            "https://api.dingtalk.com/v1.0/robot/oToMessages/batchSend",
+            {
+                "robotCode": cfg.get("robot_code", ""),
+                "userIds": user_ids,
+                "msgKey": "sampleText",
+                "msgParam": json.dumps({"content": text}, ensure_ascii=False),
+            },
+            headers={"x-acs-dingtalk-access-token": token},
+        )
+        try:
+            data = json.loads(raw)
+            if data.get("code") not in (None, 0, "0"):
+                raise RuntimeError("钉钉返回错误：%s" % (data.get("message") or raw[:200]))
+        except ValueError:
+            pass
+        return
+    url = str(cfg.get("webhook") or "")
+    secret = str(cfg.get("secret") or "")
+    if secret:
+        ts = str(int(time.time() * 1000))
+        string_to_sign = "%s\n%s" % (ts, secret)
+        sign = base64.b64encode(hmac.new(secret.encode("utf-8"), string_to_sign.encode("utf-8"), hashlib.sha256).digest()).decode("utf-8")
+        url += ("&" if "?" in url else "?") + urlencode({"timestamp": ts, "sign": sign})
+    raw = _http_post_json(url, {"msgtype": "text", "text": {"content": text}})
+    try:
+        data = json.loads(raw)
+        if data.get("errcode") not in (None, 0):
+            raise RuntimeError("钉钉返回错误：%s" % (data.get("errmsg") or raw[:200]))
+    except ValueError:
         pass
 
 
+def _send_wecom(cfg: Dict[str, Any], title: str, text: str) -> None:
+    raw = _http_post_json(str(cfg.get("webhook") or ""), {"msgtype": "text", "text": {"content": text}})
+    try:
+        data = json.loads(raw)
+        if data.get("errcode") not in (None, 0):
+            raise RuntimeError("企业微信返回错误：%s" % (data.get("errmsg") or raw[:200]))
+    except ValueError:
+        pass
+
+
+def _send_feishu(cfg: Dict[str, Any], title: str, text: str) -> None:
+    payload: Dict[str, Any] = {"msg_type": "text", "content": {"text": text}}
+    secret = str(cfg.get("secret") or "")
+    if secret:
+        ts = str(int(time.time()))
+        string_to_sign = "%s\n%s" % (ts, secret)
+        sign = base64.b64encode(hmac.new(string_to_sign.encode("utf-8"), digestmod=hashlib.sha256).digest()).decode("utf-8")
+        payload["timestamp"] = ts
+        payload["sign"] = sign
+    raw = _http_post_json(str(cfg.get("webhook") or ""), payload)
+    try:
+        data = json.loads(raw)
+        code = data.get("code", data.get("StatusCode"))
+        if code not in (None, 0, "0"):
+            raise RuntimeError("飞书返回错误：%s" % (data.get("msg") or data.get("StatusMessage") or raw[:200]))
+    except ValueError:
+        pass
+
+
+def _send_email(cfg: Dict[str, Any], title: str, text: str) -> None:
+    host = str(cfg.get("smtp_host") or "").strip()
+    port = int(cfg.get("smtp_port") or 465)
+    security = str(cfg.get("security") or "ssl")
+    user = str(cfg.get("smtp_user") or "").strip()
+    password = str(cfg.get("smtp_password") or "")
+    from_addr = str(cfg.get("from_addr") or user or "").strip()
+    to_addrs = [x.strip() for x in re.split(r"[,;\s]+", str(cfg.get("to_addrs") or "")) if x.strip()]
+    if not host or not from_addr or not to_addrs:
+        raise RuntimeError("邮件服务器/发件人/收件人配置不完整")
+    prefix = str(cfg.get("subject_prefix") or "").strip()
+    subject = (prefix + " " if prefix else "") + title
+    msg = MIMEText(text, "plain", "utf-8")
+    msg["Subject"] = subject
+    msg["From"] = formataddr((str(get_brand().get("brand_name") or "DeskOps"), from_addr))
+    msg["To"] = ", ".join(to_addrs)
+    msg["Date"] = formatdate(localtime=True)
+    ctx = ssl.create_default_context()
+    if security == "ssl":
+        server = smtplib.SMTP_SSL(host, port, timeout=15, context=ctx)
+    else:
+        server = smtplib.SMTP(host, port, timeout=15)
+    try:
+        if security == "starttls":
+            server.starttls(context=ctx)
+        if user and password:
+            server.login(user, password)
+        server.sendmail(from_addr, to_addrs, msg.as_string())
+    finally:
+        try:
+            server.quit()
+        except Exception:
+            pass
+
+
+def send_notify_channel(channel: str, title: str, text: str, settings: Optional[Dict[str, Any]] = None) -> Tuple[bool, str]:
+    if channel not in DEFAULT_NOTIFY_SETTINGS["channels"]:
+        return False, "未知通知渠道"
+    settings = settings or get_notify_settings(False)
+    cfg = (settings.get("channels") or {}).get(channel) or {}
+    if not cfg.get("enabled"):
+        return False, "该渠道未启用"
+    try:
+        if channel == "dingtalk":
+            _send_dingtalk(cfg, title, text)
+        elif channel == "wecom":
+            _send_wecom(cfg, title, text)
+        elif channel == "feishu":
+            _send_feishu(cfg, title, text)
+        elif channel == "email":
+            _send_email(cfg, title, text)
+        return True, ""
+    except Exception as exc:
+        return False, str(exc)[:300]
+
+
+def notify_admins(title: str, text: str) -> List[Dict[str, Any]]:
+    """按后台已启用的通知渠道逐个发送；任一渠道失败不影响其它渠道。"""
+    settings = get_notify_settings(False)
+    results: List[Dict[str, Any]] = []
+    for ch in DEFAULT_NOTIFY_SETTINGS["channels"].keys():
+        cfg = (settings.get("channels") or {}).get(ch) or {}
+        if not cfg.get("enabled"):
+            continue
+        ok, err = send_notify_channel(ch, title, text, settings)
+        results.append({"channel": ch, "ok": ok, "error": err})
+        audit("notify_sent", channel=ch, ok=ok, error=err, title=title[:120])
+    return results
+
+
 def notify_help_request(node_row: Any, info: Dict[str, Any], note: str, problem_type: str = "") -> None:
-    """员工端主动申请协助时，立即钉钉私信管理员（同一节点 2 分钟内不重复刷屏）。"""
+    """员工端主动申请协助时，按后台配置的通知渠道发送提醒（同一节点 2 分钟内不重复刷屏）。"""
     node_id = str(node_row["node_id"])
     t = now()
     if t - HELP_NOTIFY_LAST.get(node_id, 0) < 120:
@@ -740,7 +1106,6 @@ def notify_help_request(node_row: Any, info: Dict[str, Any], note: str, problem_
     HELP_NOTIFY_LAST[node_id] = t
     hostname = str(info.get("hostname") or node_row["name"] or node_id)
     employee = str(node_row["employee_name"] or info.get("user") or "-")
-    dept = str(node_row["department"] or "-")
     ip = str(info.get("ip") or "-")
     ts = time.strftime("%m-%d %H:%M", time.localtime(t))
     b = get_brand()
@@ -771,7 +1136,7 @@ def notify_help_request(node_row: Any, info: Dict[str, Any], note: str, problem_
         base=public_base_url(),
         copy_text=copy_text,
     )
-    threading.Thread(target=_send_dingtalk_admin, args=(text,), daemon=True).start()
+    threading.Thread(target=notify_admins, args=(brand_name + " · 员工申请协助", text), daemon=True).start()
 
 
 # ---------------------------------------------------------------------------
@@ -849,6 +1214,328 @@ ACTIONS: Dict[str, Dict[str, Any]] = {
         "params_schema": {"type": "object", "properties": {}, "additionalProperties": False},
     },
 }
+
+
+# ---------------------------------------------------------------------------
+# 可配置能力包 / 规则集（人工或 AI 按规范编写，后台下发，员工端确认后生效）
+# ---------------------------------------------------------------------------
+CAPABILITY_ID_RE = re.compile(r"^[a-z][a-z0-9_]{2,31}$")
+CAPABILITY_RULE_ID_RE = re.compile(r"^[a-z][a-z0-9_]{1,39}$")
+CAPABILITY_VERSION_RE = re.compile(r"^[A-Za-z0-9._-]{1,20}$")
+
+
+def validate_capability_spec(raw_spec: Any) -> Dict[str, Any]:
+    """校验能力包规则集 JSON。只允许编排白名单基础动作，禁止任意脚本/命令。"""
+    spec = raw_spec
+    if isinstance(spec, str):
+        text = spec.strip()
+        if not text:
+            raise RuntimeError("规则集 JSON 不能为空")
+        try:
+            spec = json.loads(text)
+        except Exception as exc:
+            raise RuntimeError("规则集 JSON 解析失败：%s" % exc)
+    if not isinstance(spec, dict):
+        raise RuntimeError("规则集必须是 JSON 对象")
+    if int(spec.get("schema") or 1) != 1:
+        raise RuntimeError("规则集 schema 仅支持 1")
+    rules_src = spec.get("rules")
+    if not isinstance(rules_src, list) or not rules_src:
+        raise RuntimeError("规则集必须包含至少一条 rules")
+    if len(rules_src) > 20:
+        raise RuntimeError("规则集最多包含 20 条 rules")
+    requires_confirm = bool(spec.get("requires_confirm", True))
+    seen = set()
+    rules: List[Dict[str, Any]] = []
+    for r in rules_src:
+        if not isinstance(r, dict):
+            raise RuntimeError("rules 中每一项都必须是对象")
+        rid = str(r.get("id") or "").strip()
+        if not CAPABILITY_RULE_ID_RE.match(rid):
+            raise RuntimeError("规则 id 需为小写字母开头、仅含小写字母/数字/下划线，长度 2-40：%s" % rid)
+        if rid in seen:
+            raise RuntimeError("规则 id 重复：%s" % rid)
+        seen.add(rid)
+        rname = str(r.get("name") or "").strip()[:80]
+        if not rname:
+            raise RuntimeError("规则 %s 缺少 name" % rid)
+        rdesc = str(r.get("description") or "").strip()[:500]
+        steps_src = r.get("steps")
+        if not isinstance(steps_src, list) or not steps_src:
+            raise RuntimeError("规则 %s 必须包含至少一个 steps" % rid)
+        if len(steps_src) > 8:
+            raise RuntimeError("规则 %s 的 steps 最多 8 步" % rid)
+        steps: List[Dict[str, Any]] = []
+        for i, st in enumerate(steps_src, 1):
+            if not isinstance(st, dict):
+                raise RuntimeError("规则 %s 的第 %d 步必须是对象" % (rid, i))
+            act = str(st.get("action") or "").strip()
+            if act not in CAPABILITY_STEP_ACTIONS:
+                raise RuntimeError("规则 %s 的第 %d 步动作不允许：%s（仅支持 %s）" % (rid, i, act, "、".join(CAPABILITY_STEP_ACTIONS)))
+            try:
+                params = _validate_action_params(act, st.get("params") or {})
+            except Exception as exc:
+                raise RuntimeError("规则 %s 的第 %d 步参数错误：%s" % (rid, i, exc))
+            if act in CAPABILITY_CONFIRM_ACTIONS:
+                requires_confirm = True
+            steps.append({
+                "action": act,
+                "label": str(st.get("label") or "").strip()[:60],
+                "params": params,
+                "continue_on_error": bool(st.get("continue_on_error", False)),
+            })
+        rules.append({
+            "id": rid,
+            "name": rname,
+            "description": rdesc,
+            "steps": steps,
+        })
+    out: Dict[str, Any] = {
+        "schema": 1,
+        "description": str(spec.get("description") or "").strip()[:500],
+        "author": str(spec.get("author") or "").strip()[:80],
+        "requires_confirm": requires_confirm,
+        "rules": rules,
+    }
+    notes = str(spec.get("notes") or "").strip()
+    if notes:
+        out["notes"] = notes[:1000]
+    return out
+
+
+def _normalize_capability_payload(body: Dict[str, Any], existing_id: str = "") -> Dict[str, Any]:
+    name = str(body.get("name") or "").strip()[:80]
+    if not name:
+        raise RuntimeError("能力包名称不能为空")
+    version = str(body.get("version") or "1.0.0").strip()[:20]
+    if not CAPABILITY_VERSION_RE.match(version):
+        raise RuntimeError("版本号格式不合法（仅支持字母/数字/点/横线/下划线，最长 20 位）")
+    description = str(body.get("description") or "").strip()[:500]
+    author = str(body.get("author") or "").strip()[:80]
+    enabled = bool(body.get("enabled", True))
+    spec = validate_capability_spec(body.get("spec"))
+    if not description:
+        description = str(spec.get("description") or "")
+    if not author:
+        author = str(spec.get("author") or "")
+    pid = existing_id or str(body.get("id") or "").strip().lower()
+    if not pid:
+        pid = "cap_" + secrets.token_hex(4)
+    if not CAPABILITY_ID_RE.match(pid):
+        raise RuntimeError("能力包 ID 需为小写字母开头、仅含小写字母/数字/下划线，长度 3-32")
+    return {
+        "id": pid,
+        "name": name,
+        "version": version,
+        "description": description,
+        "author": author,
+        "enabled": enabled,
+        "spec": spec,
+    }
+
+
+def _cap_assignment_rows(pack_id: Optional[str] = None, node_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    sql = (
+        "SELECT c.*, n.name AS node_name, n.employee_name, n.department, n.online AS node_online "
+        "FROM node_capabilities c LEFT JOIN nodes n ON n.node_id=c.node_id WHERE 1=1"
+    )
+    params: List[Any] = []
+    if pack_id:
+        sql += " AND c.pack_id=?"
+        params.append(pack_id)
+    if node_id:
+        sql += " AND c.node_id=?"
+        params.append(node_id)
+    sql += " ORDER BY c.updated_at DESC"
+    with DB_LOCK:
+        rows = DB.execute(sql, tuple(params)).fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        d.pop("pack_spec_json", None)
+        d["status_label"] = {"pending": "待员工确认", "accepted": "已接收生效", "rejected": "员工已拒绝"}.get(d.get("status", ""), d.get("status", ""))
+        out.append(d)
+    return out
+
+
+def list_capability_packs(include_assignments: bool = True) -> List[Dict[str, Any]]:
+    with DB_LOCK:
+        rows = DB.execute("SELECT * FROM capability_packs ORDER BY updated_at DESC").fetchall()
+    assignments = _cap_assignment_rows() if include_assignments else []
+    by_pack: Dict[str, List[Dict[str, Any]]] = {}
+    for a in assignments:
+        by_pack.setdefault(str(a["pack_id"]), []).append(a)
+    out: List[Dict[str, Any]] = []
+    for r in rows:
+        d = dict(r)
+        try:
+            spec = json.loads(d.get("spec_json") or "{}")
+        except Exception:
+            spec = {}
+        d.pop("spec_json", None)
+        d["spec"] = spec
+        d["enabled"] = bool(d.get("enabled", 1))
+        d["rules_count"] = len(spec.get("rules") or []) if isinstance(spec, dict) else 0
+        assigns = by_pack.get(str(d["id"]), [])
+        if include_assignments:
+            d["assignments"] = assigns
+            d["counts"] = {
+                "pending": sum(1 for a in assigns if a["status"] == "pending"),
+                "accepted": sum(1 for a in assigns if a["status"] == "accepted"),
+                "rejected": sum(1 for a in assigns if a["status"] == "rejected"),
+                "total": len(assigns),
+            }
+        out.append(d)
+    return out
+
+
+def _get_capability_pack(pack_id: str) -> Optional[Any]:
+    with DB_LOCK:
+        return DB.execute("SELECT * FROM capability_packs WHERE id=?", (pack_id,)).fetchone()
+
+
+def _get_capability_assignment(node_id: str, pack_id: str) -> Optional[Any]:
+    with DB_LOCK:
+        return DB.execute("SELECT * FROM node_capabilities WHERE node_id=? AND pack_id=?", (node_id, pack_id)).fetchone()
+
+
+def _capability_offer_payload(row: Any) -> Dict[str, Any]:
+    try:
+        spec = json.loads(row["pack_spec_json"] or "{}")
+    except Exception:
+        spec = {}
+    return {
+        "type": "capability_offer",
+        "pack_id": row["pack_id"],
+        "name": row["pack_name"],
+        "version": row["pack_version"],
+        "description": str(spec.get("description") or ""),
+        "author": str(spec.get("author") or ""),
+        "requires_confirm": True,
+        "spec": spec,
+        "pushed_at": row["pushed_at"],
+        "message": "管理后台下发了一个能力包（规则集）。接收后该能力才会在本机生效；不接收/不选择则不会生效。",
+    }
+
+
+async def _send_capability_offer(node_id: str, pack_id: str) -> bool:
+    row = _get_capability_assignment(node_id, pack_id)
+    if not row:
+        return False
+    if node_id not in CONNECTIONS:
+        return False
+    try:
+        return await send_node(node_id, _capability_offer_payload(row))
+    except Exception:
+        return False
+
+
+def push_capability_pack(pack_id: str, node_ids: List[str], actor: str) -> Dict[str, Any]:
+    pack = _get_capability_pack(pack_id)
+    if not pack:
+        raise RuntimeError("能力包不存在：%s" % pack_id)
+    clean_ids: List[str] = []
+    for nid in node_ids:
+        nid = str(nid or "").strip()
+        if nid and nid not in clean_ids:
+            clean_ids.append(nid)
+    if not clean_ids:
+        raise RuntimeError("请至少选择一个下发节点")
+    t = now()
+    pushed: List[Dict[str, Any]] = []
+    for nid in clean_ids:
+        node = get_node(nid)
+        if not node:
+            pushed.append({"node_id": nid, "ok": False, "error": "节点不存在"})
+            continue
+        with DB_LOCK:
+            DB.execute(
+                "INSERT INTO node_capabilities(node_id,pack_id,pack_name,pack_version,pack_spec_json,status,pushed_at,decided_at,updated_at) "
+                "VALUES (?,?,?,?,?,'pending',?,NULL,?) "
+                "ON CONFLICT(node_id,pack_id) DO UPDATE SET pack_name=excluded.pack_name,pack_version=excluded.pack_version,"
+                "pack_spec_json=excluded.pack_spec_json,status='pending',pushed_at=excluded.pushed_at,decided_at=NULL,updated_at=excluded.updated_at",
+                (nid, pack_id, pack["name"], pack["version"], pack["spec_json"], t, t),
+            )
+            DB.commit()
+        pushed.append({"node_id": nid, "ok": True, "online": nid in CONNECTIONS, "status": "pending"})
+        audit("capability_push", operator=actor, node_id=nid, pack_id=pack_id, name=pack["name"], version=pack["version"])
+    return {"pack_id": pack_id, "version": pack["version"], "pushed": pushed}
+
+
+def _resolve_capability_action(node_id: str, action: str) -> Dict[str, Any]:
+    parts = action.split(":")
+    if len(parts) != 3 or parts[0] != "cap":
+        raise RuntimeError("能力包动作格式应为 cap:<pack_id>:<rule_id>")
+    pack_id, rule_id = parts[1], parts[2]
+    pack = _get_capability_pack(pack_id)
+    if not pack:
+        raise RuntimeError("能力包不存在：%s" % pack_id)
+    if not bool(pack["enabled"]):
+        raise RuntimeError("能力包 %s 已停用，不能执行" % pack_id)
+    assign = _get_capability_assignment(node_id, pack_id)
+    if not assign:
+        raise RuntimeError("节点 %s 尚未被下发能力包 %s，请管理员先在后台下发并由员工在客户端确认接收。" % (node_id, pack_id))
+    if assign["status"] == "pending":
+        raise RuntimeError("能力包「%s」正在等待员工在客户端确认接收，未确认前不会生效。" % pack["name"])
+    if assign["status"] != "accepted":
+        raise RuntimeError("员工已拒绝能力包「%s」，不能执行；需要重新下发并由员工确认。" % pack["name"])
+    if str(assign["pack_version"]) != str(pack["version"]):
+        raise RuntimeError("能力包「%s」已更新到 v%s，但节点确认的是 v%s；请重新下发并由员工确认后再执行。" % (
+            pack["name"], pack["version"], assign["pack_version"]))
+    try:
+        spec = json.loads(assign["pack_spec_json"] or "{}")
+    except Exception:
+        raise RuntimeError("能力包规则集损坏")
+    # 防御：下发快照也重新校验，防止历史恶意数据被编排执行
+    spec = validate_capability_spec(spec)
+    rule = None
+    for r in spec.get("rules") or []:
+        if r.get("id") == rule_id:
+            rule = r
+            break
+    if not rule:
+        raise RuntimeError("能力包 %s 中不存在规则：%s" % (pack_id, rule_id))
+    steps = rule.get("steps") or []
+    timeout = min(180, max(45, 18 * len(steps) + 15))
+    return {
+        "pack_id": pack_id,
+        "pack_name": pack["name"],
+        "pack_version": assign["pack_version"],
+        "rule_id": rule_id,
+        "rule_name": rule["name"],
+        "rule_description": rule.get("description") or "",
+        "steps": steps,
+        "requires_confirm": bool(spec.get("requires_confirm", True)),
+        "timeout": timeout,
+    }
+
+
+def _node_accepted_capability_specs(node_id: str) -> List[Dict[str, Any]]:
+    """返回该节点已接收且与当前能力包版本一致的可用能力包（供 MCP 列出能力包动作）。"""
+    with DB_LOCK:
+        rows = DB.execute(
+            "SELECT c.* FROM node_capabilities c JOIN capability_packs p ON p.id=c.pack_id "
+            "WHERE c.node_id=? AND c.status='accepted' AND p.enabled=1 ORDER BY c.updated_at DESC",
+            (node_id,),
+        ).fetchall()
+    out: List[Dict[str, Any]] = []
+    for r in rows:
+        pack = _get_capability_pack(str(r["pack_id"]))
+        if not pack or not bool(pack["enabled"]):
+            continue
+        if str(pack["version"]) != str(r["pack_version"]):
+            continue
+        try:
+            spec = validate_capability_spec(json.loads(r["pack_spec_json"] or "{}"))
+        except Exception:
+            continue
+        out.append({
+            "pack_id": r["pack_id"],
+            "pack_name": r["pack_name"],
+            "version": r["pack_version"],
+            "spec": spec,
+        })
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -1088,6 +1775,68 @@ async def agent_ws(websocket: WebSocket) -> None:
                         "type": "direct_managed_ack",
                         "enabled": enabled,
                     }, ensure_ascii=False))
+                except Exception:
+                    pass
+            elif mtype == "capability_sync":
+                # 客户端主动拉取/同步能力包：只下发待确认或本地缺失的已接收能力包
+                with DB_LOCK:
+                    cap_rows = DB.execute(
+                        "SELECT * FROM node_capabilities WHERE node_id=? ORDER BY updated_at DESC", (node_id,)
+                    ).fetchall()
+                local_ids = set(str(x) for x in (msg.get("accepted") or []) if isinstance(x, str))
+                server_accepted = {str(r["pack_id"]) for r in cap_rows if r["status"] == "accepted"}
+                for local_id in sorted(local_ids - server_accepted):
+                    try:
+                        await websocket.send_text(json.dumps({
+                            "type": "capability_revoke",
+                            "pack_id": local_id,
+                            "reason": "服务端未启用、已撤销或已更新该能力包",
+                        }, ensure_ascii=False))
+                    except Exception:
+                        pass
+                offers = 0
+                for r in cap_rows:
+                    if r["status"] == "pending" or (r["status"] == "accepted" and str(r["pack_id"]) not in local_ids):
+                        pack = _get_capability_pack(str(r["pack_id"]))
+                        if not pack or not bool(pack["enabled"]):
+                            continue
+                        try:
+                            await websocket.send_text(json.dumps(_capability_offer_payload(r), ensure_ascii=False))
+                            offers += 1
+                        except Exception:
+                            pass
+                try:
+                    await websocket.send_text(json.dumps({
+                        "type": "capability_sync_ack",
+                        "offers": offers,
+                        "accepted": sorted(server_accepted),
+                    }, ensure_ascii=False))
+                except Exception:
+                    pass
+            elif mtype == "capability_decision":
+                pack_id = str(msg.get("pack_id") or "")
+                version = str(msg.get("version") or "")
+                accept = bool(msg.get("accept"))
+                row = _get_capability_assignment(node_id, pack_id)
+                ack: Dict[str, Any] = {"type": "capability_decision_ack", "pack_id": pack_id, "version": version}
+                if not row or str(row["pack_version"]) != version:
+                    ack.update({"ok": False, "error": "能力包下发记录不存在或版本已变化，请重新同步"})
+                else:
+                    pack = _get_capability_pack(pack_id)
+                    if accept and (not pack or not bool(pack["enabled"])):
+                        ack.update({"ok": False, "error": "能力包已停用或不存在，无法接收"})
+                    else:
+                        status = "accepted" if accept else "rejected"
+                        with DB_LOCK:
+                            DB.execute(
+                                "UPDATE node_capabilities SET status=?, decided_at=?, updated_at=? WHERE node_id=? AND pack_id=?",
+                                (status, now(), now(), node_id, pack_id),
+                            )
+                            DB.commit()
+                        audit("capability_accept" if accept else "capability_reject", node_id=node_id, pack_id=pack_id, version=version)
+                        ack.update({"ok": True, "status": status})
+                try:
+                    await websocket.send_text(json.dumps(ack, ensure_ascii=False))
                 except Exception:
                     pass
             elif mtype == "session_accept":
@@ -1343,11 +2092,92 @@ def tool_list_actions(args: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
                 "params_schema": a["params_schema"],
             }
         )
-    text = "\n".join(
-        "- %s：%s%s" % (a["action"], a["description"], "（需员工确认）" if a["requires_confirm"] else "")
-        for a in items
-    )
-    return text, {"actions": items}
+    node_id = str(args.get("node_id") or "").strip()
+    cap_items: List[Dict[str, Any]] = []
+    if node_id:
+        for cap in _node_accepted_capability_specs(node_id):
+            spec = cap["spec"]
+            for rule in spec.get("rules") or []:
+                cap_action = "cap:%s:%s" % (cap["pack_id"], rule["id"])
+                desc = "能力包「%s」v%s / 规则「%s」" % (cap["pack_name"], cap["version"], rule["name"])
+                if rule.get("description"):
+                    desc += "：" + rule["description"]
+                desc += "（%d 步：%s）" % (len(rule.get("steps") or []), " → ".join(str(s.get("action")) for s in rule.get("steps") or []))
+                item = {
+                    "action": cap_action,
+                    "description": desc,
+                    "requires_confirm": bool(spec.get("requires_confirm", True)),
+                    "params_schema": {"type": "object", "properties": {}, "additionalProperties": False},
+                    "capability_pack": cap["pack_id"],
+                    "capability_version": cap["version"],
+                }
+                cap_items.append(item)
+                items.append(item)
+    lines = []
+    for a in items:
+        lines.append("- %s：%s%s" % (a["action"], a["description"], "（需员工确认）" if a["requires_confirm"] else ""))
+    if node_id:
+        lines.append("")
+        active_pack_ids = sorted({c["capability_pack"] for c in cap_items})
+        lines.append("节点 %s 已确认接收且生效的能力包数量：%d。未接收/待确认/已拒绝的能力包不会出现在上面，也不能执行。" % (node_id, len(active_pack_ids)))
+    text = "\n".join(lines)
+    return text, {"actions": items, "node_id": node_id, "capability_actions": cap_items}
+
+
+def tool_list_capabilities(args: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
+    node_id = str(args.get("node_id") or "").strip()
+    if node_id:
+        node = get_node(node_id)
+        if not node:
+            raise RuntimeError("节点不存在：%s" % node_id)
+        with DB_LOCK:
+            rows = DB.execute(
+                "SELECT c.pack_id,c.pack_name,c.pack_version,c.status,c.pushed_at,c.decided_at,p.version AS latest_version,p.enabled AS pack_enabled "
+                "FROM node_capabilities c LEFT JOIN capability_packs p ON p.id=c.pack_id WHERE c.node_id=? ORDER BY c.updated_at DESC",
+                (node_id,),
+            ).fetchall()
+        assigns = [dict(r) for r in rows]
+        accepted_specs = {c["pack_id"]: c for c in _node_accepted_capability_specs(node_id)}
+        lines = ["节点 %s 的能力包状态：" % node_id]
+        out_items = []
+        for a in assigns:
+            if not a.get("pack_enabled"):
+                st = "能力包已停用/删除"
+            elif a["status"] == "accepted" and str(a["pack_version"]) != str(a.get("latest_version")):
+                st = "已接收 v%s，但服务端已更新到 v%s，需重新下发并确认" % (a["pack_version"], a.get("latest_version"))
+            elif a["status"] == "accepted":
+                st = "已接收并生效"
+            elif a["status"] == "pending":
+                st = "待员工在客户端确认（未确认不生效）"
+            elif a["status"] == "rejected":
+                st = "员工已拒绝（未生效）"
+            else:
+                st = str(a["status"])
+            active = accepted_specs.get(a["pack_id"])
+            rules_text = ""
+            if active:
+                rules_text = "；可用动作：" + "、".join("cap:%s:%s" % (a["pack_id"], r["id"]) for r in active["spec"].get("rules") or [])
+            lines.append("- %s（%s）v%s：%s%s" % (a["pack_name"], a["pack_id"], a["pack_version"], st, rules_text))
+            out_items.append({**a, "active": bool(active), "status_text": st, "rules": [r for r in (active["spec"].get("rules") or [])] if active else []})
+        if not assigns:
+            lines.append("- 暂无下发记录。请管理员在管理后台「能力包」中创建/下发，并由员工在客户端确认接收。")
+        return "\n".join(lines), {"node_id": node_id, "capabilities": out_items}
+    packs = list_capability_packs(include_assignments=False)
+    lines = ["系统内能力包（规则集）："]
+    data_items = []
+    for p in packs:
+        lines.append("- %s（%s）v%s：%s，%d 条规则%s" % (
+            p["name"], p["id"], p["version"], p.get("description") or "-", p.get("rules_count") or 0,
+            "" if p.get("enabled") else "（已停用）",
+        ))
+        data_items.append({
+            "id": p["id"], "name": p["name"], "version": p["version"], "description": p.get("description") or "",
+            "enabled": p.get("enabled"), "rules_count": p.get("rules_count") or 0,
+        })
+    if not packs:
+        lines.append("- 暂无能力包。")
+    lines.append("注意：能力包需管理员下发并由员工在客户端点击「接收并使用」后才生效；不确认不会生效。")
+    return "\n".join(lines), {"capabilities": data_items}
 
 
 def _wait_session(session_id: str, wait_seconds: int) -> Dict[str, Any]:
@@ -1601,7 +2431,8 @@ def tool_run_action(args: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
     sid = str(args.get("session_id") or "").strip()
     action = str(args.get("action") or "").strip()
     operator = str(args.get("operator") or (brand_dept() + "AI"))[:80]
-    if action not in ACTIONS:
+    is_cap = action.startswith("cap:")
+    if not is_cap and action not in ACTIONS:
         raise RuntimeError("不在白名单内的动作：%s。可调用 desktop_list_actions 查看允许的动作。" % action)
     expire_pending_sessions()
     srow = get_session(sid)
@@ -1614,26 +2445,62 @@ def tool_run_action(args: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
     node_id = srow["node_id"]
     if node_id not in CONNECTIONS:
         raise RuntimeError("节点 %s 已离线，无法执行动作。" % node_id)
-    params = _validate_action_params(action, args.get("params") or {})
-    cat = ACTIONS[action]
+
+    cap_info: Optional[Dict[str, Any]] = None
+    if is_cap:
+        cap_info = _resolve_capability_action(node_id, action)
+        params = {"capability_id": cap_info["pack_id"], "rule_id": cap_info["rule_id"]}
+        cat: Dict[str, Any] = {
+            "timeout": cap_info["timeout"],
+            "requires_confirm": cap_info["requires_confirm"],
+            "description": cap_info["rule_description"] or ("能力包 %s 规则 %s" % (cap_info["pack_name"], cap_info["rule_name"])),
+        }
+        confirm = bool(cat["requires_confirm"])
+        step_labels = " → ".join(
+            (str(s.get("label") or "") or str(s.get("action") or "")) for s in cap_info["steps"]
+        )
+        confirm_text = "执行能力包「%s」规则「%s」：%s" % (cap_info["pack_name"], cap_info["rule_name"], step_labels)
+        display_name = "能力包「%s」/「%s」" % (cap_info["pack_name"], cap_info["rule_name"])
+    else:
+        params = _validate_action_params(action, args.get("params") or {})
+        cat = ACTIONS[action]
+        confirm = bool(cat.get("requires_confirm", False))
+        confirm_text = str(cat.get("confirm_text") or cat.get("description") or action)
+        display_name = action
+
     aid = "A-" + secrets.token_hex(4).upper()
     t = now()
-    confirm = bool(cat.get("requires_confirm", False))
-    confirm_text = str(cat.get("confirm_text") or cat.get("description") or action)
     with DB_LOCK:
         DB.execute(
             "INSERT INTO actions(id,session_id,node_id,operator,action,params_json,requires_confirm,confirm_text,status,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
             (aid, sid, node_id, operator, action, json.dumps(params, ensure_ascii=False), 1 if confirm else 0, confirm_text, "sent", t),
         )
         DB.commit()
-    audit("action_send", node_id=node_id, session_id=sid, action_id=aid, action=action, operator=operator, params=params)
+    audit_fields: Dict[str, Any] = {"node_id": node_id, "session_id": sid, "action_id": aid, "action": action, "operator": operator, "params": params}
+    if cap_info:
+        audit_fields.update({"capability_id": cap_info["pack_id"], "capability_version": cap_info["pack_version"], "rule_id": cap_info["rule_id"]})
+    audit("action_send", **audit_fields)
 
     async def _send_and_wait() -> Dict[str, Any]:
         fut = asyncio.get_running_loop().create_future()
         ACTION_WAITERS[aid] = fut
-        ok_send = await send_node(
-            node_id,
-            {
+        if cap_info:
+            outgoing: Dict[str, Any] = {
+                "type": "action",
+                "action_id": aid,
+                "session_id": sid,
+                "action": "capability",
+                "params": {},
+                "capability_id": cap_info["pack_id"],
+                "pack_version": cap_info["pack_version"],
+                "rule_id": cap_info["rule_id"],
+                "rule_name": cap_info["rule_name"],
+                "steps": cap_info["steps"],
+                "requires_confirm": confirm,
+                "confirm_text": confirm_text,
+            }
+        else:
+            outgoing = {
                 "type": "action",
                 "action_id": aid,
                 "session_id": sid,
@@ -1641,8 +2508,8 @@ def tool_run_action(args: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
                 "params": params,
                 "requires_confirm": confirm,
                 "confirm_text": confirm_text,
-            },
-        )
+            }
+        ok_send = await send_node(node_id, outgoing)
         if not ok_send:
             ACTION_WAITERS.pop(aid, None)
             finish_action(aid, {"ok": False, "error": "动作下发失败：节点连接已断开"})
@@ -1666,13 +2533,13 @@ def tool_run_action(args: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
     stdout = str(payload.get("stdout") or "")
     data = payload.get("data")
     if ok:
-        text = "动作 %s 执行成功（%d ms）。" % (action, int(payload.get("duration_ms") or 0))
+        text = "动作 %s 执行成功（%d ms）。" % (display_name, int(payload.get("duration_ms") or 0))
         if stdout:
             text += "\n" + stdout[:4000]
         if data is not None:
             text += "\n" + json.dumps(data, ensure_ascii=False)[:6000]
         return text, {"action_id": aid, "ok": True, "action": action, "data": data, "stdout": stdout, "duration_ms": payload.get("duration_ms")}
-    text = "动作 %s 未完成：%s" % (action, err or "未知错误")
+    text = "动作 %s 未完成：%s" % (display_name, err or "未知错误")
     if stdout:
         text += "\n" + stdout[:2000]
     return text, {"action_id": aid, "ok": False, "action": action, "error": err, "stdout": stdout, "data": data}
@@ -1755,9 +2622,25 @@ TOOL_DEFS = [
     },
     {
         "name": "desktop_list_actions",
-        "description": "列出当前允许在员工电脑上执行的运维动作目录（白名单）、每个动作是否需员工确认及参数要求。",
-        "inputSchema": {"type": "object", "properties": {}},
+        "description": "列出当前允许在员工电脑上执行的运维动作目录（基础白名单动作 + 指定节点已确认接收的能力包规则动作）、每个动作是否需员工确认及参数要求。建议传入 node_id 以获取该节点已接收的能力包动作。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "node_id": {"type": "string", "description": "可选，节点 ID；传入后会追加该节点已确认接收且生效的能力包规则动作（cap:<pack_id>:<rule_id>）"},
+            },
+        },
         "handler": tool_list_actions,
+    },
+    {
+        "name": "desktop_list_capabilities",
+        "description": "查看能力包（规则集）列表；传入 node_id 可查看该节点能力包下发/员工确认/是否生效状态。能力包由管理员或 AI 按规则集规范编写、后台下发，员工在客户端点击「接收并使用」后才生效。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "node_id": {"type": "string", "description": "可选，节点 ID"},
+            },
+        },
+        "handler": tool_list_capabilities,
     },
     {
         "name": "desktop_request_session",
@@ -1785,7 +2668,7 @@ TOOL_DEFS = [
     },
     {
         "name": "desktop_run_action",
-        "description": "在员工已允许的协助会话里执行白名单动作。action 必须是 desktop_list_actions 返回的动作；如 net_diag、port_test、dns_flush、dns_set_dhcp、dns_set_company、sys_info、installed_apps。修改 DNS 类动作员工端还会二次确认。",
+        "description": "在员工已允许的协助会话里执行白名单动作。action 必须是 desktop_list_actions 返回的动作；基础动作如 net_diag、port_test、dns_flush、dns_set_dhcp、dns_set_company、sys_info、installed_apps；能力包规则动作格式为 cap:<pack_id>:<rule_id>，仅在节点已由员工确认接收该能力包且生效后可用。修改 DNS 类动作员工端还会二次确认。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1833,7 +2716,7 @@ def server_instructions() -> str:
         "0. 如果用户只提供了一个节点ID（例如 it-test-01）或让你处理员工协助申请：先调用 desktop_get_help_request(node_id) 拉取申请详情（问题类型/描述/员工/电脑），不要要求用户再粘贴详情。\n"
         "1. 需要浏览所有节点时调用 desktop_list_nodes 查看在线状态与 help_requested=true 的节点。\n"
         "2. 调用 desktop_request_session(node_id, reason) 发起协助；如需员工确认，可等待十几秒后调用 desktop_session_status 查看状态。员工端确认后服务端会下发 session_started。\n"
-        "3. 会话 accepted 后，先调用 desktop_list_actions 查看白名单动作，再调用 desktop_run_action 执行诊断；修改 DNS 等动作会由员工端二次确认。\n"
+        "3. 会话 accepted 后，先调用 desktop_list_actions(node_id) 查看基础白名单动作 + 该节点已确认接收的能力包规则动作，再调用 desktop_run_action 执行诊断；修改 DNS 等动作会由员工端二次确认。能力包（规则集）由管理后台创建并下发，员工端必须点击「接收并使用」后才生效，未确认/被拒绝/已撤销的能力包动作会被服务端拒绝。也可调用 desktop_list_capabilities(node_id) 查看能力包状态。\n"
         "4. 常见排查顺序：desktop_run_action net_diag -> 若 DNS 异常，可依次尝试 dns_flush、dns_set_dhcp 或 dns_set_company，再执行 net_diag 验证。\n"
         "5. 若执行大结果动作中断/节点离线，先调用 desktop_session_status 查看会话，再调用 desktop_list_nodes 确认节点是否在线；不要重复卡在 pending 会话。\n"
         "6. 排查结束后，先调用 desktop_submit_result(session_id, problem, cause, solution)，用通俗中文向员工说明：问题是什么、怎么出现的、怎么解决的；员工端会弹出处理结果窗口。然后再调用 desktop_close_session。\n"
@@ -1986,7 +2869,7 @@ async def mcp_post(request: Request) -> Response:
 
 
 # ---------------------------------------------------------------------------
-# 员工电脑自动注册（HkOpsAgent 首次运行免配置接入）
+# 员工电脑自动注册（DeskOpsAgent 首次运行免配置接入）
 # ---------------------------------------------------------------------------
 def _ws_url() -> str:
     return public_base_url().replace("https://", "wss://").replace("http://", "ws://") + "/agent/ws"
@@ -2350,6 +3233,7 @@ async def admin_overview(request: Request) -> Response:
         "blacklist": blacklist_rows,
         "builds": [build_public(r) for r in build_rows],
         "templates": build_templates_status(),
+        "capabilities": list_capability_packs(True),
     })
 
 
@@ -2462,6 +3346,369 @@ async def admin_update_runtime_settings(request: Request) -> Response:
             "agent_autostart": get_brand().get("agent_autostart") == "1",
         },
     })
+
+
+# ---------------- 通知渠道配置（钉钉 / 企业微信 / 飞书 / 邮件） ----------------
+@app.get("/api/admin/notify-settings")
+async def admin_get_notify_settings(request: Request) -> Response:
+    guard = admin_guard(request)
+    if guard is not None:
+        return guard
+    return JSONResponse({"ok": True, "settings": get_notify_settings(True)})
+
+
+@app.post("/api/admin/notify-settings")
+async def admin_update_notify_settings(request: Request) -> Response:
+    guard = admin_guard(request)
+    if guard is not None:
+        return guard
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse(status_code=400, content={"ok": False, "error": "请求体必须是 JSON"})
+    if not isinstance(body, dict):
+        return JSONResponse(status_code=400, content={"ok": False, "error": "请求体必须是 JSON 对象"})
+    payload = body if isinstance(body.get("channels"), dict) else {"channels": body}
+    try:
+        masked = _update_notify_settings(payload)
+    except RuntimeError as exc:
+        return JSONResponse(status_code=400, content={"ok": False, "error": str(exc)})
+    actor = str(CFG.get("admin_user") or "admin")
+    enabled_map = {ch: bool((masked.get("channels") or {}).get(ch, {}).get("enabled")) for ch in DEFAULT_NOTIFY_SETTINGS["channels"]}
+    audit("notify_settings_update", operator=actor, channels=enabled_map)
+    return JSONResponse({"ok": True, "settings": masked, "message": "通知渠道配置已保存"})
+
+
+@app.post("/api/admin/notify-test")
+async def admin_test_notify(request: Request) -> Response:
+    guard = admin_guard(request)
+    if guard is not None:
+        return guard
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    body = body if isinstance(body, dict) else {}
+    channel = str(body.get("channel") or "").strip()
+    if channel not in DEFAULT_NOTIFY_SETTINGS["channels"]:
+        return JSONResponse(status_code=400, content={"ok": False, "error": "渠道只能是 dingtalk / wecom / feishu / email"})
+    settings = get_notify_settings(False)
+    cfg = (settings.get("channels") or {}).get(channel) or {}
+    if not cfg.get("enabled"):
+        return JSONResponse(status_code=400, content={"ok": False, "error": "该渠道尚未启用，请先勾选启用并保存配置"})
+    text = "【%s·通知测试】\n这是一条来自 %s 管理后台的测试通知；收到说明「%s」渠道配置可用。\n时间：%s" % (
+        brand_name(), brand_name(), {"dingtalk": "钉钉", "wecom": "企业微信", "feishu": "飞书", "email": "邮件"}[channel],
+        time.strftime("%Y-%m-%d %H:%M:%S", time.localtime()),
+    )
+    ok, err = send_notify_channel(channel, brand_name() + " · 通知渠道测试", text, settings)
+    actor = str(CFG.get("admin_user") or "admin")
+    audit("notify_test", operator=actor, channel=channel, ok=ok, error=err)
+    if not ok:
+        return JSONResponse(status_code=400, content={"ok": False, "error": "发送失败：" + (err or "未知错误")})
+    return JSONResponse({"ok": True, "message": "测试通知已发送，请检查接收端"})
+
+# ---------------- 品牌 Logo 上传 / 读取 ----------------
+LOGO_MAX_BYTES = 2 * 1024 * 1024
+
+
+def _brand_logo_file() -> Optional[Path]:
+    for ext in ("png", "jpg", "jpeg", "gif", "ico", "webp"):
+        p = DATA_DIR / ("brand_logo." + ext)
+        if p.exists():
+            return p
+    return None
+
+
+def _logo_media_type(path: Path) -> str:
+    ext = path.suffix.lower()
+    return {
+        ".png": "image/png",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".gif": "image/gif",
+        ".ico": "image/x-icon",
+        ".webp": "image/webp",
+    }.get(ext, "application/octet-stream")
+
+
+@app.get("/brand/logo")
+async def brand_logo_get() -> Response:
+    p = _brand_logo_file()
+    if p and p.exists():
+        return FileResponse(str(p), media_type=_logo_media_type(p))
+    fallback = STATIC_BRAND_DIR / "icon.png"
+    if fallback.exists():
+        return FileResponse(str(fallback), media_type="image/png")
+    return JSONResponse(status_code=404, content={"ok": False, "error": "no brand logo configured"})
+
+
+@app.post("/api/admin/brand/logo")
+async def admin_upload_brand_logo(request: Request) -> Response:
+    guard = admin_guard(request)
+    if guard is not None:
+        return guard
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    body = body if isinstance(body, dict) else {}
+    if body.get("clear"):
+        for ext in ("png", "jpg", "jpeg", "gif", "ico", "webp"):
+            p = DATA_DIR / ("brand_logo." + ext)
+            try:
+                if p.exists():
+                    p.unlink()
+            except Exception:
+                pass
+        with DB_LOCK:
+            DB.execute("INSERT OR REPLACE INTO settings(key,value) VALUES (?,?)", ("brand_logo_url", ""))
+            DB.commit()
+        audit("brand_logo_upload", operator=str(CFG.get("admin_user") or "admin"), action="clear")
+        try:
+            for nid in list(CONNECTIONS.keys()):
+                await send_node(nid, {"type": "brand_update", "brand": public_brand()})
+        except Exception:
+            pass
+        return JSONResponse({"ok": True, "public_brand": public_brand(), "brand": get_brand(), "message": "品牌 Logo 已清除"})
+    raw_b64 = str(body.get("content_base64") or body.get("data") or "").strip()
+    if "," in raw_b64 and raw_b64.lower().startswith("data:"):
+        raw_b64 = raw_b64.split(",", 1)[1]
+    if not raw_b64:
+        return JSONResponse(status_code=400, content={"ok": False, "error": "缺少图片数据"})
+    try:
+        raw = base64.b64decode(raw_b64, validate=False)
+    except Exception:
+        return JSONResponse(status_code=400, content={"ok": False, "error": "图片 base64 数据无法解析"})
+    if not raw:
+        return JSONResponse(status_code=400, content={"ok": False, "error": "图片为空"})
+    if len(raw) > LOGO_MAX_BYTES:
+        return JSONResponse(status_code=400, content={"ok": False, "error": "Logo 图片最大 2MB，请压缩后上传"})
+    ext = ""
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        ext = "png"
+    elif raw.startswith(b"\xff\xd8\xff"):
+        ext = "jpg"
+    elif raw.startswith(b"GIF87a") or raw.startswith(b"GIF89a"):
+        ext = "gif"
+    elif raw.startswith(b"\x00\x00\x01\x00"):
+        ext = "ico"
+    elif raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        ext = "webp"
+    else:
+        return JSONResponse(status_code=400, content={"ok": False, "error": "仅支持 PNG / JPG / GIF / ICO / WEBP 图片"})
+    for old_ext in ("png", "jpg", "jpeg", "gif", "ico", "webp"):
+        old = DATA_DIR / ("brand_logo." + old_ext)
+        try:
+            if old.exists():
+                old.unlink()
+        except Exception:
+            pass
+    target = DATA_DIR / ("brand_logo." + ext)
+    target.write_bytes(raw)
+    try:
+        os.chmod(str(target), 0o644)
+    except Exception:
+        pass
+    logo_url = "/brand/logo?v=%d" % int(time.time())
+    with DB_LOCK:
+        DB.execute("INSERT OR REPLACE INTO settings(key,value) VALUES (?,?)", ("brand_logo_url", logo_url))
+        DB.commit()
+    audit("brand_logo_upload", operator=str(CFG.get("admin_user") or "admin"), size=len(raw), ext=ext)
+    try:
+        for nid in list(CONNECTIONS.keys()):
+            await send_node(nid, {"type": "brand_update", "brand": public_brand()})
+    except Exception:
+        pass
+    return JSONResponse({
+        "ok": True,
+        "logo_url": public_brand().get("logo_url") or "",
+        "public_brand": public_brand(),
+        "brand": get_brand(),
+        "message": "品牌 Logo 已更新，在线客户端将立即同步",
+    })
+
+
+# ---------------- 能力包 / 规则集管理 ----------------
+def _capability_public_by_id(pack_id: str) -> Dict[str, Any]:
+    for p in list_capability_packs(include_assignments=True):
+        if p["id"] == pack_id:
+            return p
+    raise RuntimeError("能力包不存在：%s" % pack_id)
+
+
+@app.get("/api/admin/capabilities")
+async def admin_list_capabilities(request: Request) -> Response:
+    guard = admin_guard(request)
+    if guard is not None:
+        return guard
+    return JSONResponse({
+        "ok": True,
+        "capabilities": list_capability_packs(True),
+        "allowed_step_actions": list(CAPABILITY_STEP_ACTIONS),
+        "schema": 1,
+    })
+
+
+@app.post("/api/admin/capabilities")
+async def admin_create_capability(request: Request) -> Response:
+    guard = admin_guard(request)
+    if guard is not None:
+        return guard
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse(status_code=400, content={"ok": False, "error": "请求体必须是 JSON"})
+    if not isinstance(body, dict):
+        return JSONResponse(status_code=400, content={"ok": False, "error": "请求体必须是 JSON 对象"})
+    try:
+        data = _normalize_capability_payload(body)
+    except RuntimeError as exc:
+        return JSONResponse(status_code=400, content={"ok": False, "error": str(exc)})
+    if _get_capability_pack(data["id"]):
+        return JSONResponse(status_code=400, content={"ok": False, "error": "能力包 ID 已存在：%s" % data["id"]})
+    t = now()
+    actor = str(CFG.get("admin_user") or "admin")
+    with DB_LOCK:
+        DB.execute(
+            "INSERT INTO capability_packs(id,name,version,description,author,spec_json,enabled,created_at,updated_at,created_by) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (data["id"], data["name"], data["version"], data["description"], data["author"],
+             json.dumps(data["spec"], ensure_ascii=False), 1 if data["enabled"] else 0, t, t, actor),
+        )
+        DB.commit()
+    audit("capability_create", operator=actor, pack_id=data["id"], name=data["name"], version=data["version"])
+    return JSONResponse({"ok": True, "capability": _capability_public_by_id(data["id"]), "message": "能力包已创建；请选择节点下发，员工端确认接收后才生效"})
+
+
+@app.put("/api/admin/capabilities/{pack_id}")
+async def admin_update_capability(pack_id: str, request: Request) -> Response:
+    guard = admin_guard(request)
+    if guard is not None:
+        return guard
+    pack = _get_capability_pack(pack_id)
+    if not pack:
+        return JSONResponse(status_code=404, content={"ok": False, "error": "能力包不存在"})
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse(status_code=400, content={"ok": False, "error": "请求体必须是 JSON"})
+    if not isinstance(body, dict):
+        return JSONResponse(status_code=400, content={"ok": False, "error": "请求体必须是 JSON 对象"})
+    try:
+        cur_spec = json.loads(pack["spec_json"] or "{}")
+    except Exception:
+        cur_spec = {}
+    merged = {
+        "name": body.get("name", pack["name"]),
+        "version": body.get("version", pack["version"]),
+        "description": body.get("description", pack["description"]),
+        "author": body.get("author", pack["author"]),
+        "enabled": body.get("enabled", bool(pack["enabled"])),
+        "spec": body.get("spec", cur_spec),
+    }
+    try:
+        data = _normalize_capability_payload(merged, existing_id=pack_id)
+    except RuntimeError as exc:
+        return JSONResponse(status_code=400, content={"ok": False, "error": str(exc)})
+    t = now()
+    actor = str(CFG.get("admin_user") or "admin")
+    with DB_LOCK:
+        DB.execute(
+            "UPDATE capability_packs SET name=?,version=?,description=?,author=?,spec_json=?,enabled=?,updated_at=? WHERE id=?",
+            (data["name"], data["version"], data["description"], data["author"],
+             json.dumps(data["spec"], ensure_ascii=False), 1 if data["enabled"] else 0, t, pack_id),
+        )
+        DB.commit()
+    audit("capability_update", operator=actor, pack_id=pack_id, name=data["name"], version=data["version"], enabled=data["enabled"])
+    return JSONResponse({"ok": True, "capability": _capability_public_by_id(pack_id), "message": "能力包已保存；已下发节点需重新下发并确认新版本后生效"})
+
+
+@app.delete("/api/admin/capabilities/{pack_id}")
+async def admin_delete_capability(pack_id: str, request: Request) -> Response:
+    guard = admin_guard(request)
+    if guard is not None:
+        return guard
+    pack = _get_capability_pack(pack_id)
+    if not pack:
+        return JSONResponse(status_code=404, content={"ok": False, "error": "能力包不存在"})
+    with DB_LOCK:
+        rows = DB.execute("SELECT node_id FROM node_capabilities WHERE pack_id=?", (pack_id,)).fetchall()
+        DB.execute("DELETE FROM node_capabilities WHERE pack_id=?", (pack_id,))
+        DB.execute("DELETE FROM capability_packs WHERE id=?", (pack_id,))
+        DB.commit()
+    for r in rows:
+        nid = str(r["node_id"])
+        try:
+            await send_node(nid, {"type": "capability_revoke", "pack_id": pack_id, "reason": "能力包已被管理员删除"})
+        except Exception:
+            pass
+    audit("capability_delete", operator=str(CFG.get("admin_user") or "admin"), pack_id=pack_id, name=pack["name"])
+    return JSONResponse({"ok": True, "message": "能力包已删除并通知在线客户端移除"})
+
+
+@app.post("/api/admin/capabilities/{pack_id}/push")
+async def admin_push_capability(pack_id: str, request: Request) -> Response:
+    guard = admin_guard(request)
+    if guard is not None:
+        return guard
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    body = body if isinstance(body, dict) else {}
+    node_ids: List[str] = []
+    if isinstance(body.get("node_ids"), list):
+        node_ids = [str(x) for x in body["node_ids"]]
+    elif body.get("node_id"):
+        node_ids = [str(body["node_id"])]
+    if body.get("all"):
+        with DB_LOCK:
+            node_ids = [str(r["node_id"]) for r in DB.execute("SELECT node_id FROM nodes ORDER BY node_id").fetchall()]
+    actor = str(CFG.get("admin_user") or "admin")
+    try:
+        result = push_capability_pack(pack_id, node_ids, actor)
+    except RuntimeError as exc:
+        return JSONResponse(status_code=400, content={"ok": False, "error": str(exc)})
+    for item in result["pushed"]:
+        if item.get("ok"):
+            item["delivered"] = await _send_capability_offer(item["node_id"], pack_id) if item.get("online") else False
+    return JSONResponse({
+        "ok": True,
+        "pack_id": pack_id,
+        "pushed": result["pushed"],
+        "message": "已下发 %d 个节点；在线客户端会弹出确认窗口，员工点击「接收并使用」后才生效" % sum(1 for x in result["pushed"] if x.get("ok")),
+    })
+
+
+@app.post("/api/admin/capabilities/{pack_id}/revoke")
+async def admin_revoke_capability(pack_id: str, request: Request) -> Response:
+    guard = admin_guard(request)
+    if guard is not None:
+        return guard
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    body = body if isinstance(body, dict) else {}
+    node_ids: List[str] = []
+    if isinstance(body.get("node_ids"), list):
+        node_ids = [str(x) for x in body["node_ids"]]
+    elif body.get("node_id"):
+        node_ids = [str(body["node_id"])]
+    with DB_LOCK:
+        if node_ids:
+            placeholders = ",".join("?" for _ in node_ids)
+            DB.execute("DELETE FROM node_capabilities WHERE pack_id=? AND node_id IN (%s)" % placeholders, (pack_id, *node_ids))
+        else:
+            node_ids = [str(r["node_id"]) for r in DB.execute("SELECT node_id FROM node_capabilities WHERE pack_id=?", (pack_id,)).fetchall()]
+            DB.execute("DELETE FROM node_capabilities WHERE pack_id=?", (pack_id,))
+        DB.commit()
+    for nid in node_ids:
+        try:
+            await send_node(nid, {"type": "capability_revoke", "pack_id": pack_id, "reason": "管理员已撤销该能力包"})
+        except Exception:
+            pass
+        audit("capability_revoke", operator=str(CFG.get("admin_user") or "admin"), node_id=nid, pack_id=pack_id)
+    return JSONResponse({"ok": True, "revoked": node_ids, "message": "已撤销 %d 个节点的能力包授权" % len(node_ids)})
 
 
 @app.post("/api/admin/builds")
