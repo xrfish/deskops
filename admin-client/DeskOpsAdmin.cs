@@ -32,7 +32,7 @@ namespace DeskOpsAdmin
         public static string CopyHelpTemplate = "请通过{brand_name} MCP 查看节点 ID：{node_id} 的远程协助申请并接入协助。";
         public static bool AdminAutostart = true;
         public static bool AgentAutostart = true;
-        public static string Version = "0.7.0";
+        public static string Version = "0.8.0";
 
         public static void ApplyBrandDict(Dictionary<string, object> b)
         {
@@ -60,6 +60,27 @@ namespace DeskOpsAdmin
         {
             string tpl = string.IsNullOrEmpty(CopyHelpTemplate) ? "请通过{brand_name} MCP 查看节点 ID：{node_id} 的远程协助申请并接入协助。" : CopyHelpTemplate;
             return tpl.Replace("{brand_name}", Name).Replace("{support_dept}", Dept).Replace("{node_id}", nodeId ?? "");
+        }
+
+        public static Icon FetchLogoIcon()
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(LogoUrl)) return null;
+                using (WebClient wc = new WebClient())
+                {
+                    wc.Headers.Add("User-Agent", "DeskOpsAdmin/" + Version);
+                    byte[] data = wc.DownloadData(LogoUrl);
+                    if (data == null || data.Length < 32) return null;
+                    using (MemoryStream ms = new MemoryStream(data))
+                    using (Bitmap bmp = new Bitmap(ms))
+                    using (Icon tmp = Icon.FromHandle(bmp.GetHicon()))
+                    {
+                        return (Icon)tmp.Clone();
+                    }
+                }
+            }
+            catch { return null; }
         }
 
         private static string Str(Dictionary<string, object> b, string k, string def)
@@ -1288,9 +1309,10 @@ namespace DeskOpsAdmin
 
         private NotifyIcon tray;
         private ToolStripMenuItem trayStatusItem;
-        private ToolStripMenuItem trayAutoStartItem;
         private ToolStripMenuItem trayMuteItem;
         private Icon appIcon;
+        private Icon brandIcon = null;
+        private string brandIconUrl = "";
         private System.Windows.Forms.Timer pollTimer;
         private ToastForm activeToast;
 
@@ -1321,7 +1343,6 @@ namespace DeskOpsAdmin
 
         private NumericUpDown numPoll, numRepeat;
         private CheckBox cbSound, cbPopup, cbTray, cbAutoStart;
-        private Button btnAutoStartToggle;
         private TextBox tbSetServer, tbSetUser;
 
         private TabPage tabHelpForm;
@@ -1413,8 +1434,6 @@ namespace DeskOpsAdmin
             ContextMenuStrip menu = new ContextMenuStrip();
             ToolStripMenuItem openItem = new ToolStripMenuItem("打开管理端");
             openItem.Click += delegate { ShowMainWindow(); };
-            trayAutoStartItem = new ToolStripMenuItem("开机自动启动管理端");
-            trayAutoStartItem.Click += delegate { SetAdminAutoStart(!Brand.AdminAutostart, true); };
             trayStatusItem = new ToolStripMenuItem("待处理协助：-");
             trayStatusItem.Enabled = false;
             trayMuteItem = new ToolStripMenuItem("临时静音提醒");
@@ -1434,7 +1453,6 @@ namespace DeskOpsAdmin
                 this.Close();
             };
             menu.Items.Add(openItem);
-            menu.Items.Add(trayAutoStartItem);
             menu.Items.Add(trayStatusItem);
             menu.Items.Add(trayMuteItem);
             menu.Items.Add(new ToolStripSeparator());
@@ -1649,6 +1667,7 @@ namespace DeskOpsAdmin
                 if (lblLoginSub != null) lblLoginSub.Text = Brand.Company.Length > 0 ? (Brand.Company + " · 协助与接入提醒") : "员工发起协助 / 电脑自动注册 / MCP 授权 实时提醒";
                 if (lblHeaderSub != null) lblHeaderSub.Text = Brand.Dept + " AI · 员工协助申请提醒 · 自动注册审核 · MCP 授权 · 协助会话";
                 RefreshAutoStartUi();
+                ApplyBrandIcon();
                 UpdateTrayText();
             }
             catch { }
@@ -1715,25 +1734,29 @@ namespace DeskOpsAdmin
             sub.Size = new Size(560, 20);
             header.Controls.Add(sub);
 
-            btnAutoStartToggle = MakeButton("开机自启：已开启", Color.FromArgb(22, 163, 74), delegate { SetAdminAutoStart(!Brand.AdminAutostart, true); });
-            btnAutoStartToggle.Location = new Point(610, 18);
-            btnAutoStartToggle.Size = new Size(140, 30);
-            btnAutoStartToggle.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-            header.Controls.Add(btnAutoStartToggle);
-
             btnRefreshMain = new Button();
             btnRefreshMain.Text = "立即刷新";
-            btnRefreshMain.Location = new Point(760, 18);
-            btnRefreshMain.Size = new Size(92, 30);
+            btnRefreshMain.Location = new Point(800, 18);
+            btnRefreshMain.Size = new Size(96, 30);
             btnRefreshMain.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            btnRefreshMain.FlatStyle = FlatStyle.Flat;
+            btnRefreshMain.FlatAppearance.BorderColor = Color.FromArgb(120, 165, 220);
+            btnRefreshMain.BackColor = Color.FromArgb(35, 82, 138);
+            btnRefreshMain.ForeColor = Color.White;
+            btnRefreshMain.Cursor = Cursors.Hand;
             btnRefreshMain.Click += delegate { StartPoll(); };
             header.Controls.Add(btnRefreshMain);
 
             Button btnWeb = new Button();
             btnWeb.Text = "打开网页后台";
-            btnWeb.Location = new Point(860, 18);
-            btnWeb.Size = new Size(110, 30);
+            btnWeb.Location = new Point(906, 18);
+            btnWeb.Size = new Size(118, 30);
             btnWeb.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            btnWeb.FlatStyle = FlatStyle.Flat;
+            btnWeb.FlatAppearance.BorderColor = Color.FromArgb(120, 165, 220);
+            btnWeb.BackColor = Color.FromArgb(35, 82, 138);
+            btnWeb.ForeColor = Color.White;
+            btnWeb.Cursor = Cursors.Hand;
             btnWeb.Click += delegate { OpenWebAdmin(); };
             header.Controls.Add(btnWeb);
 
@@ -2357,10 +2380,18 @@ namespace DeskOpsAdmin
             AddSettingLabel(p, "未处理协助重复提醒（分钟，0=不重复）", 20, y); y += 22;
             numRepeat = new NumericUpDown(); numRepeat.Minimum = 0; numRepeat.Maximum = 240; numRepeat.Location = new Point(20, y); numRepeat.Width = 100; p.Controls.Add(numRepeat); y += 42;
 
-            cbSound = new CheckBox(); cbSound.Text = "新协助申请时播放提示音"; cbSound.AutoSize = true; cbSound.Location = new Point(20, y); p.Controls.Add(cbSound); y += 30;
-            cbPopup = new CheckBox(); cbPopup.Text = "新协助申请时在屏幕右下角弹出提醒卡片"; cbPopup.AutoSize = true; cbPopup.Location = new Point(20, y); p.Controls.Add(cbPopup); y += 30;
-            cbTray = new CheckBox(); cbTray.Text = "点击关闭窗口时最小化到托盘（继续接收提醒）"; cbTray.AutoSize = true; cbTray.Location = new Point(20, y); p.Controls.Add(cbTray); y += 30;
-            cbAutoStart = new CheckBox(); cbAutoStart.Text = "随 Windows 登录自动启动管理端（以托盘方式运行）"; cbAutoStart.AutoSize = true; cbAutoStart.Location = new Point(20, y); p.Controls.Add(cbAutoStart); y += 44;
+            AddSettingLabel(p, "开机自启（勾选后保存，同步服务端运行设置与 Windows 当前用户启动项）", 20, y); y += 22;
+            cbAutoStart = new CheckBox(); cbAutoStart.Text = "随 Windows 登录自动启动管理端（以托盘方式运行）"; cbAutoStart.AutoSize = true; cbAutoStart.Location = new Point(20, y); p.Controls.Add(cbAutoStart); y += 28;
+            Label autoHint = new Label();
+            autoHint.Text = "开启后以 --minimized 启动驻留托盘；网页后台「运行设置」也会同步显示该状态。";
+            autoHint.ForeColor = Color.FromArgb(100, 112, 128);
+            autoHint.Location = new Point(38, y);
+            autoHint.AutoSize = true;
+            p.Controls.Add(autoHint); y += 34;
+
+            cbSound = new CheckBox(); cbSound.Text = "新协助申请时播放提示音"; cbSound.AutoSize = true; cbSound.Location = new Point(20, y); p.Controls.Add(cbSound); y += 28;
+            cbPopup = new CheckBox(); cbPopup.Text = "新协助申请时在屏幕右下角弹出提醒卡片"; cbPopup.AutoSize = true; cbPopup.Location = new Point(20, y); p.Controls.Add(cbPopup); y += 28;
+            cbTray = new CheckBox(); cbTray.Text = "点击关闭窗口时最小化到托盘（继续接收提醒）"; cbTray.AutoSize = true; cbTray.Location = new Point(20, y); p.Controls.Add(cbTray); y += 40;
 
             Button btnSave = MakeButton("保存设置", Color.FromArgb(25, 90, 170), delegate { SaveSettings(); });
             btnSave.Location = new Point(20, y);
@@ -2374,11 +2405,11 @@ namespace DeskOpsAdmin
             y += 44;
 
             Label tip = new Label();
-            tip.Text = "开机自启：顶部「开机自启」按钮、托盘右键菜单或此处均可切换；开启后写入当前 Windows 用户启动项（--minimized 启动后驻留托盘），并同步到网页后台「运行设置」。\r\n" +
-                       "提醒渠道：管理端弹窗/托盘气泡/提示音 + 服务端钉钉私信管理员；两边互为兜底。";
+            tip.Text = "提醒渠道：管理端弹窗/托盘气泡/提示音 + 服务端按网页后台「通知渠道配置」启用的钉钉/企业微信/飞书/邮件（两边互为兜底）。\r\n" +
+                       "品牌 Logo、通知渠道、能力包规则集、帮助申请表单均在网页后台管理；能力包需员工端点击「接收并使用」确认后才生效。";
             tip.ForeColor = Color.FromArgb(100, 112, 128);
             tip.Location = new Point(20, y);
-            tip.Size = new Size(720, 60);
+            tip.Size = new Size(760, 60);
             p.Controls.Add(tip);
         }
 
@@ -2413,14 +2444,36 @@ namespace DeskOpsAdmin
         private void RefreshAutoStartUi()
         {
             bool on = Brand.AdminAutostart;
-            if (btnAutoStartToggle != null)
+            if (cbAutoStart != null)
             {
-                btnAutoStartToggle.Text = on ? "开机自启：已开启" : "开机自启：已关闭";
-                btnAutoStartToggle.BackColor = on ? Color.FromArgb(22, 163, 74) : Color.FromArgb(100, 116, 139);
-                btnAutoStartToggle.ForeColor = Color.White;
+                cbAutoStart.Checked = on;
+                cbAutoStart.Text = "随 Windows 登录自动启动管理端（当前：" + (on ? "已开启" : "已关闭") + "）";
             }
-            if (trayAutoStartItem != null) trayAutoStartItem.Checked = on;
-            if (cbAutoStart != null) cbAutoStart.Checked = on;
+        }
+
+        private void ApplyBrandIcon()
+        {
+            try
+            {
+                if (Brand.LogoUrl == brandIconUrl) return;
+                brandIconUrl = Brand.LogoUrl;
+                ThreadPool.QueueUserWorkItem(delegate
+                {
+                    Icon ic = Brand.FetchLogoIcon();
+                    try
+                    {
+                        this.BeginInvoke((Action)delegate
+                        {
+                            brandIcon = ic;
+                            Icon use = brandIcon != null ? brandIcon : appIcon;
+                            try { this.Icon = use; } catch { }
+                            if (tray != null) tray.Icon = use;
+                        });
+                    }
+                    catch { }
+                });
+            }
+            catch { }
         }
 
         /// <summary>修改管理端开机自启：同步服务端运行设置 + 当前 Windows 用户启动项。</summary>
