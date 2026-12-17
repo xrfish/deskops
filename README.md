@@ -58,6 +58,8 @@ sudo bash deploy/install.sh \
 
 部署后访问 `http://服务器IP:8095/admin` 登录，进入「品牌与客户端生成」修改品牌、上传/保留模板并生成员工端与管理端 exe。
 
+管理端开机自启：登录管理端后，主界面顶部有「开机自启：已开启/已关闭」按钮，托盘右键菜单和「设置」页也可切换；网页后台首页「运行设置」可统一开关，保存后在线的管理端 2 秒内自动同步并写入 Windows 当前用户启动项（以 `--minimized` 托盘启动）。
+
 > 也可在 Windows 服务端使用 `deploy/install-windows.ps1`（管理员 PowerShell），但生产推荐 Linux。
 
 ---
