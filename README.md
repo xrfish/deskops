@@ -187,6 +187,23 @@ python tests/test_v080_features.py 18095 deskops_testtoken             # 通知�
 - 协议：**MIT License**
 - 使用、复制、修改、分发本项目或衍生作品时，必须保留 `LICENSE`、`NOTICE` 及源码版权声明，**不得删除版权信息**。
 
+### 9. 生态接入与未来方向
+
+**多 AI 工作平台接入**
+
+DeskOps 不自建大模型，而是通过受控的 MCP 端点把桌面运维能力开放给 AI。任何支持 MCP 的 AI 客户端或办公工作平台都可以接入，例如 **OpenClaw、WorkBuddy、豆包工作、千问办公** 等；平台只负责理解和编排，真正的执行仍受设备凭证、管理员授权、员工确认、动作白名单和审计日志约束。设备未授权、被吊销或被拉黑时无法调用 `/mcp`。
+
+**从 AI 辅助到 AI 自主运维的演进路线**
+
+- **问题库 / 知识库沉淀**：把每次协助申请、诊断结果、执行动作、处理结论结构化为可检索的案例，逐步形成企业自己的桌面运维知识库；
+- **自动诊断与处置建议**：AI 结合问题库与能力包，对常见问题自动给出根因判断、处置步骤和风险提示，先在白名单内执行只读诊断，再按策略推进变更；
+- **常用能力包模板库**：沉淀网络体检、软件清单、DNS 修复、打印机排查等可复用规则集，由人工或 AI 按规范生成并持续迭代；
+- **自动巡检与主动运维**：定时拉取终端健康信息、发现异常趋势并提前提醒，把“员工报修”变成“系统先发现”；
+- **受控自动处置闭环**：在员工确认或管理员直管策略允许的前提下，由 AI 执行低风险自愈动作，高风险动作保留人工审批与回滚路径；
+- **多平台协同与开放生态**：同一套 MCP 权限、能力包和审计体系服务多个 AI 平台与工作入口，避免被单一厂商锁定。
+
+核心底线不变：**AI 可以越来越自主，但权限边界、员工知情、可撤销和全程审计必须始终保留。**
+
 ---
 
 ## English Documentation
@@ -359,3 +376,20 @@ Tests target a local temporary server on port 18095 with test credentials; use a
 - **Copyright:** Copyright (c) 2026 xrfish. All rights reserved.
 - **License:** MIT License
 - The `LICENSE`, `NOTICE` and source copyright notices **must be retained** in all copies, modifications and distributions.
+
+### 9. Ecosystem integration & roadmap
+
+**Bring your own AI platform**
+
+DeskOps does not bundle an LLM. It exposes desktop operations capabilities to AI through a governed MCP endpoint. Any MCP-capable AI client or workplace platform can connect, for example **OpenClaw, WorkBuddy, Doubao Work, Qianwen Office** and others. The platform handles understanding and orchestration; execution remains constrained by device credentials, admin authorization, employee consent, whitelisted actions and audit logs. Pending, revoked or blacklisted devices cannot call `/mcp`.
+
+**Roadmap: from AI-assisted to supervised autonomous operations**
+
+- **Case library / knowledge base:** structure every help request, diagnostic result, action and resolution into searchable cases, building an enterprise-specific desktop operations knowledge base;
+- **Automated diagnosis & remediation guidance:** combine the case library and capability packs to suggest root causes, remediation steps and risk notes; start with whitelisted read-only diagnostics, then advance to changes under policy;
+- **Capability pack template library:** reusable rule sets for network checks, software inventory, DNS repair, printer troubleshooting and more, authored by humans or AI and continuously versioned;
+- **Scheduled inspection & proactive operations:** periodically collect endpoint health signals, detect anomalies early and shift from “employee reports a ticket” to “the system finds it first”;
+- **Controlled remediation loop:** AI executes low-risk self-healing actions when employee consent or a direct-managed policy allows it; high-risk changes keep human approval and rollback paths;
+- **Multi-platform collaboration & open ecosystem:** one MCP authorization model, capability pack format and audit trail serving multiple AI platforms and entry points, avoiding single-vendor lock-in.
+
+The bottom line stays unchanged: **AI can become more autonomous, but permission boundaries, employee awareness, revocability and full auditability must always remain.**
