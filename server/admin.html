@@ -235,6 +235,20 @@
       <div class="stat"><div class="num" id="stSessions">-</div><div class="label">进行中的协助会话</div></div>
     </div>
 
+    <section class="card" id="runtimeCard">
+      <div class="sec-head">
+        <h2>运行设置</h2>
+        <span class="hint">客户端开机自启配置；保存后立即写入服务端，在线的管理端下次刷新（2 秒内）自动同步到本机 Windows 启动项</span>
+      </div>
+      <div class="form-grid">
+        <div style="grid-column: 1 / -1; display:flex; gap:18px; align-items:center; flex-wrap:wrap;">
+          <label><input type="checkbox" id="rtAdminAutostart"> 管理端随 Windows 登录自动启动（以托盘方式驻留）</label>
+          <label><input type="checkbox" id="rtAgentAutostart"> 员工端默认开机启动（安装脚本）</label>
+          <button class="btn blue small" onclick="saveRuntimeSettings()">保存运行设置</button>
+        </div>
+      </div>
+    </section>
+
     <section class="card" id="helpCard">
       <div class="sec-head">
         <h2>待处理协助申请（员工托盘主动发起）</h2>
@@ -388,8 +402,6 @@
         <div><label>客户端模板状态</label><div class="hint" id="templateStatus" style="padding-top:8px">-</div></div>
         <div style="grid-column: 1 / -1;"><label>复制协助说明模板（必须含 {brand_name} 和 {node_id}）</label><input id="copyHelpText" class="input"></div>
         <div style="grid-column: 1 / -1; display:flex; gap:16px; align-items:center; flex-wrap:wrap;">
-          <label><input type="checkbox" id="cbAdminAutostart"> 管理端随 Windows 登录自动启动（后台统一下发到管理端）</label>
-          <label><input type="checkbox" id="cbAgentAutostart"> 员工端默认开机启动（安装脚本）</label>
           <label><input type="checkbox" id="cbAutoBuild"> 保存品牌后自动生成最新员工端和管理端</label>
         </div>
         <div style="grid-column: 1 / -1; display:flex; gap:8px; flex-wrap:wrap;">
@@ -1069,8 +1081,8 @@ function renderBrandForm(bf, rs, tpl) {
   $("brandFooter").value = bf.brand_footer || "";
   $("copyHelpText").value = bf.copy_help_text || "";
   if (rs) {
-    $("cbAdminAutostart").checked = !!rs.admin_autostart;
-    $("cbAgentAutostart").checked = !!rs.agent_autostart;
+    $("rtAdminAutostart").checked = !!rs.admin_autostart;
+    $("rtAgentAutostart").checked = !!rs.agent_autostart;
   }
   renderTemplateStatus(tpl || {});
 }
@@ -1102,6 +1114,24 @@ function renderBuilds(builds, tpl) {
     "</tr>";
   }).join("") : '<tr><td colspan="7" class="empty">尚未生成客户端安装包；配置好品牌后点击「一键生成员工端 / 管理端」</td></tr>';
 }
+async function saveRuntimeSettings() {
+  const payload = {
+    admin_autostart: $("rtAdminAutostart").checked,
+    agent_autostart: $("rtAgentAutostart").checked
+  };
+  try {
+    const res = await fetch("/api/admin/runtime-settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+    if (res.status === 401) { clearInterval(refreshTimer); refreshTimer = null; showLogin(); return; }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) { showToast(data.error || "保存失败"); return; }
+    if (data.runtime_settings) {
+      $("rtAdminAutostart").checked = !!data.runtime_settings.admin_autostart;
+      $("rtAgentAutostart").checked = !!data.runtime_settings.agent_autostart;
+    }
+    showToast("运行设置已保存");
+    await loadOverview();
+  } catch (e) { showToast("保存失败：" + e.message); }
+}
 async function saveBrandSettings() {
   const payload = {
     brand_name: $("brandName").value.trim(),
@@ -1112,8 +1142,6 @@ async function saveBrandSettings() {
     brand_logo_url: $("brandLogoUrl").value.trim(),
     brand_footer: $("brandFooter").value.trim(),
     copy_help_text: $("copyHelpText").value.trim(),
-    admin_autostart: $("cbAdminAutostart").checked,
-    agent_autostart: $("cbAgentAutostart").checked,
     auto_build: $("cbAutoBuild").checked
   };
   try {
