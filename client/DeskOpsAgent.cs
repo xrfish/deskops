@@ -41,7 +41,7 @@ namespace DeskOpsAgent
         public static string CopyHelpTemplate = "请通过{brand_name} MCP 查看节点 ID：{node_id} 的远程协助申请并接入协助。";
         public static bool AdminAutostart = true;
         public static bool AgentAutostart = true;
-        public static string Version = "0.8.0";
+        public static string Version = "0.8.4";
 
         public static void ApplyBrandDict(Dictionary<string, object> b)
         {
@@ -212,9 +212,9 @@ namespace DeskOpsAgent
                     while (read < 16) { int n = fs.Read(tail, read, 16 - read); if (n <= 0) break; read += n; }
                     if (read < 16) return;
                     for (int i = 0; i < 8; i++) if (tail[8 + i] != Magic[i]) return;
-                    int blobLen = BitConverter.ToInt32(tail, 0);
-                    if (blobLen <= 0 || blobLen > 512000 || len < 16L + blobLen) return;
-                    fs.Seek(-(16L + blobLen), SeekOrigin.End);
+                    int blobLen = BitConverter.ToInt32(tail, 4);
+                    if (blobLen <= 0 || blobLen > 512000 || len < 12L + blobLen) return;
+                    fs.Seek(-(12L + blobLen), SeekOrigin.End);
                     byte[] blob = new byte[blobLen];
                     int got = 0;
                     while (got < blobLen) { int n = fs.Read(blob, got, blobLen - got); if (n <= 0) break; got += n; }
@@ -234,6 +234,246 @@ namespace DeskOpsAgent
                 }
             }
             catch { }
+        }
+    }
+
+    /// <summary>员工端自动更新：从控制面检查版本、校验 SHA-256，由独立脚本在进程退出后替换并重启。</summary>
+    public static class AgentUpdater
+    {
+        private static readonly object gate = new object();
+        private static DateTime lastAutoCheckUtc = DateTime.MinValue;
+        private static int busyFlag = 0;
+
+        public static void CheckInBackground(AgentConfig cfg, TrayApp tray, bool manual)
+        {
+            try
+            {
+                if (cfg == null || string.IsNullOrEmpty(cfg.ServerUrl)) return;
+                if (string.Equals(Environment.GetEnvironmentVariable("DESKOPS_NO_UPDATE"), "1", StringComparison.Ordinal)) return;
+                if (!manual)
+                {
+                    lock (gate)
+                    {
+                        if (DateTime.UtcNow - lastAutoCheckUtc < TimeSpan.FromHours(6)) return;
+                        lastAutoCheckUtc = DateTime.UtcNow;
+                    }
+                }
+                if (Interlocked.CompareExchange(ref busyFlag, 1, 0) != 0)
+                {
+                    if (manual && tray != null) tray.Balloon("检查更新", "正在检查或下载更新，请稍候...", ToolTipIcon.Info);
+                    return;
+                }
+                ThreadPool.QueueUserWorkItem(delegate { RunCheck(cfg, tray, manual); });
+            }
+            catch
+            {
+                if (manual && tray != null) tray.Balloon("检查更新失败", "暂时无法检查更新，请稍后重试。", ToolTipIcon.Warning);
+            }
+        }
+
+        private static void RunCheck(AgentConfig cfg, TrayApp tray, bool manual)
+        {
+            string tempPath = "";
+            try
+            {
+                string baseUrl = AppBootstrap.NormalizeBase(cfg.ServerUrl);
+                if (string.IsNullOrEmpty(baseUrl)) return;
+                if (tray != null && !string.IsNullOrEmpty(tray.CurrentSessionId))
+                {
+                    if (manual) tray.Balloon("暂不更新", "当前正在远程协助中，请结束协助后再检查更新。", ToolTipIcon.Warning);
+                    lock (gate) { lastAutoCheckUtc = DateTime.MinValue; }
+                    return;
+                }
+                string infoUrl = baseUrl + "/api/agent/update-info?current=" + Uri.EscapeDataString(Brand.Version);
+                Dictionary<string, object> info = FetchJson(infoUrl);
+                if (info == null || !ToBool(info, "ok")) throw new Exception("服务端未返回有效的更新信息");
+                string version = Helpers.DictStr(info, "version", "");
+                if (!IsNewerVersion(version, Brand.Version))
+                {
+                    if (manual && tray != null) tray.Balloon("检查更新", "当前已是最新版本 v" + Brand.Version + "。", ToolTipIcon.Info);
+                    return;
+                }
+                string url = Helpers.DictStr(info, "url", "/download/agent/latest");
+                Uri targetUri;
+                if (!Uri.TryCreate(new Uri(baseUrl + "/"), url, out targetUri)) throw new Exception("更新地址无效");
+                string sha = Helpers.DictStr(info, "sha256", "").ToLowerInvariant();
+                long size = 0;
+                try { size = Convert.ToInt64(info.ContainsKey("size") ? info["size"] : 0); } catch { }
+                if (size <= 0 || size > 30 * 1024 * 1024) throw new Exception("更新包大小异常");
+                if (sha.Length != 64) throw new Exception("服务端未提供有效的 SHA-256 校验值");
+
+                string dir = Path.Combine(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DeskOpsAgent"), "updates");
+                Directory.CreateDirectory(dir);
+                string staged = Path.Combine(dir, "DeskOpsAgent_" + SafeVersion(version) + ".exe");
+                tempPath = staged + ".download";
+                try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+
+                DownloadFile(targetUri.ToString(), tempPath, size, sha);
+                string actualSha = Sha256File(tempPath);
+                if (!string.Equals(actualSha, sha, StringComparison.OrdinalIgnoreCase)) throw new Exception("更新包 SHA-256 校验失败");
+                if (!HasMzHeader(tempPath)) throw new Exception("更新包格式无效");
+                if (File.Exists(staged)) File.Delete(staged);
+                File.Move(tempPath, staged);
+                tempPath = "";
+
+                if (tray != null) tray.Balloon(Brand.Name + (manual ? "更新" : "自动更新"), "检测到新版本 v" + version + "，正在更新并重启客户端...", ToolTipIcon.Info);
+                Thread.Sleep(700);
+                ApplyUpdate(tray, staged, version);
+            }
+            catch (Exception ex)
+            {
+                if (manual && tray != null) tray.Balloon("检查更新失败", ex.Message, ToolTipIcon.Warning);
+            }
+            finally
+            {
+                if (!string.IsNullOrEmpty(tempPath))
+                {
+                    try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+                }
+                Interlocked.Exchange(ref busyFlag, 0);
+            }
+        }
+
+        private static Dictionary<string, object> FetchJson(string url)
+        {
+            HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+            req.Method = "GET";
+            req.Timeout = 8000;
+            req.ReadWriteTimeout = 8000;
+            req.UserAgent = "DeskOpsAgent/" + Brand.Version;
+            using (WebResponse resp = req.GetResponse())
+            using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+            {
+                JavaScriptSerializer js = new JavaScriptSerializer();
+                js.MaxJsonLength = 2 * 1024 * 1024;
+                return js.Deserialize<Dictionary<string, object>>(sr.ReadToEnd());
+            }
+        }
+
+        private static void DownloadFile(string url, string path, long expectedSize, string expectedSha)
+        {
+            HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+            req.Method = "GET";
+            req.Timeout = 20000;
+            req.ReadWriteTimeout = 120000;
+            req.UserAgent = "DeskOpsAgent/" + Brand.Version;
+            using (WebResponse resp = req.GetResponse())
+            using (Stream s = resp.GetResponseStream())
+            using (FileStream fs = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = s.Read(buf, 0, buf.Length)) > 0) fs.Write(buf, 0, n);
+            }
+            FileInfo fi = new FileInfo(path);
+            if (fi.Length != expectedSize) throw new Exception("更新包大小校验失败");
+            string actual = Sha256File(path);
+            if (!string.Equals(actual, expectedSha, StringComparison.OrdinalIgnoreCase)) throw new Exception("更新包 SHA-256 校验失败");
+        }
+
+        private static void ApplyUpdate(TrayApp tray, string staged, string version)
+        {
+            if (tray != null && !string.IsNullOrEmpty(tray.CurrentSessionId))
+            {
+                if (tray != null) tray.Balloon("暂不更新", "当前正在远程协助中，请结束协助后再更新。", ToolTipIcon.Warning);
+                return;
+            }
+            string target = Path.Combine(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DeskOpsAgent"), "DeskOpsAgent.exe");
+            int pid = Process.GetCurrentProcess().Id;
+            string script = Path.Combine(Path.GetTempPath(), "deskops_agent_update_" + pid + ".ps1");
+            string qTarget = target.Replace("'", "''");
+            string qStaged = staged.Replace("'", "''");
+            string content = "$ErrorActionPreference = 'SilentlyContinue'\r\n"
+                + "$pidToWait = " + pid + "\r\n"
+                + "$target = '" + qTarget + "'\r\n"
+                + "$staged = '" + qStaged + "'\r\n"
+                + "for ($i = 0; $i -lt 180; $i++) {\r\n"
+                + "  if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) { break }\r\n"
+                + "  Start-Sleep -Milliseconds 500\r\n"
+                + "}\r\n"
+                + "if (-not (Test-Path -LiteralPath $staged)) { exit 1 }\r\n"
+                + "$dir = Split-Path -Parent $target\r\n"
+                + "if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }\r\n"
+                + "$bak = $target + '.bak'\r\n"
+                + "Remove-Item -LiteralPath $bak -Force -ErrorAction SilentlyContinue\r\n"
+                + "if (Test-Path -LiteralPath $target) { Move-Item -LiteralPath $target -Destination $bak -Force -ErrorAction SilentlyContinue }\r\n"
+                + "Copy-Item -LiteralPath $staged -Destination $target -Force\r\n"
+                + "if (-not (Test-Path -LiteralPath $target)) {\r\n"
+                + "  Copy-Item -LiteralPath $bak -Destination $target -Force -ErrorAction SilentlyContinue\r\n"
+                + "  exit 1\r\n"
+                + "}\r\n"
+                + "Start-Process -FilePath $target -WindowStyle Normal\r\n"
+                + "Start-Sleep -Milliseconds 2000\r\n"
+                + "Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue\r\n"
+                + "Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue\r\n";
+            File.WriteAllText(script, content, Encoding.UTF8);
+            ProcessStartInfo psi = new ProcessStartInfo();
+            psi.FileName = "powershell.exe";
+            psi.Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + script + "\"";
+            psi.UseShellExecute = false;
+            psi.CreateNoWindow = true;
+            psi.WorkingDirectory = Path.GetTempPath();
+            Process.Start(psi);
+            if (tray != null) tray.ExitForUpdate();
+        }
+
+        private static bool ToBool(Dictionary<string, object> d, string key)
+        {
+            try { return d != null && d.ContainsKey(key) && d[key] != null && Convert.ToBoolean(d[key]); }
+            catch { return false; }
+        }
+
+        private static bool IsNewerVersion(string remote, string local)
+        {
+            try
+            {
+                string[] a = (remote ?? "").Trim().TrimStart('v', 'V').Split('.');
+                string[] b = (local ?? "").Trim().TrimStart('v', 'V').Split('.');
+                if (a.Length == 0 || string.IsNullOrEmpty(a[0])) return false;
+                int n = Math.Max(a.Length, b.Length);
+                for (int i = 0; i < n; i++)
+                {
+                    int x = 0, y = 0;
+                    if (i < a.Length) int.TryParse(a[i], out x);
+                    if (i < b.Length) int.TryParse(b[i], out y);
+                    if (x > y) return true;
+                    if (x < y) return false;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        private static string SafeVersion(string v)
+        {
+            StringBuilder sb = new StringBuilder();
+            foreach (char c in (v ?? "")) if (char.IsDigit(c) || c == '.' || c == '-' || c == '_') sb.Append(c);
+            return sb.Length > 0 ? sb.ToString() : "latest";
+        }
+
+        private static string Sha256File(string path)
+        {
+            using (SHA256 sha = SHA256.Create())
+            using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                byte[] hash = sha.ComputeHash(fs);
+                StringBuilder sb = new StringBuilder();
+                foreach (byte x in hash) sb.Append(x.ToString("x2"));
+                return sb.ToString();
+            }
+        }
+
+        private static bool HasMzHeader(string path)
+        {
+            try
+            {
+                using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    int b1 = fs.ReadByte(); int b2 = fs.ReadByte();
+                    return b1 == 0x4D && b2 == 0x5A;
+                }
+            }
+            catch { return false; }
         }
     }
 
@@ -305,6 +545,69 @@ namespace DeskOpsAgent
             byte[] raw = Encoding.UTF8.GetBytes(js.Serialize(d));
             byte[] enc = ProtectedData.Protect(raw, null, DataProtectionScope.CurrentUser);
             File.WriteAllText(FilePath, Convert.ToBase64String(enc), Encoding.UTF8);
+        }
+
+        private static string GetStr(Dictionary<string, object> d, string k, string def)
+        {
+            object v;
+            if (d != null && d.TryGetValue(k, out v) && v != null) return Convert.ToString(v);
+            return def;
+        }
+    }
+
+    /// <summary>首次接入等待管理员审核期间的注册凭证持久化，重启/重新打开后继续等待，不重复提交申请。</summary>
+    public class PendingEnrollment
+    {
+        public string ServerBase = "";
+        public string RegId = "";
+        public string Secret = "";
+        public string NodeId = "";
+
+        private static string FilePath
+        {
+            get { return Path.Combine(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DeskOpsAgent"), "pending.dat"); }
+        }
+
+        public static PendingEnrollment Load()
+        {
+            try
+            {
+                if (!File.Exists(FilePath)) return null;
+                string b64 = File.ReadAllText(FilePath, Encoding.UTF8).Trim();
+                byte[] raw = ProtectedData.Unprotect(Convert.FromBase64String(b64), null, DataProtectionScope.CurrentUser);
+                Dictionary<string, object> d = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(Encoding.UTF8.GetString(raw));
+                PendingEnrollment p = new PendingEnrollment();
+                p.ServerBase = GetStr(d, "server_base", "");
+                p.RegId = GetStr(d, "reg_id", "");
+                p.Secret = GetStr(d, "secret", "");
+                p.NodeId = GetStr(d, "node_id", "");
+                if (string.IsNullOrEmpty(p.ServerBase) || string.IsNullOrEmpty(p.RegId) || string.IsNullOrEmpty(p.Secret)) return null;
+                return p;
+            }
+            catch { return null; }
+        }
+
+        public static void Save(PendingEnrollment p)
+        {
+            try
+            {
+                string dir = Path.GetDirectoryName(FilePath);
+                if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                Dictionary<string, object> d = new Dictionary<string, object>();
+                d["server_base"] = p.ServerBase ?? "";
+                d["reg_id"] = p.RegId ?? "";
+                d["secret"] = p.Secret ?? "";
+                d["node_id"] = p.NodeId ?? "";
+                byte[] raw = Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(d));
+                byte[] enc = ProtectedData.Protect(raw, null, DataProtectionScope.CurrentUser);
+                File.WriteAllText(FilePath, Convert.ToBase64String(enc), Encoding.UTF8);
+            }
+            catch { }
+        }
+
+        public static void Clear()
+        {
+            try { if (File.Exists(FilePath)) File.Delete(FilePath); } catch { }
         }
 
         private static string GetStr(Dictionary<string, object> d, string k, string def)
@@ -1337,6 +1640,15 @@ try {
         private string regId = "";
         private string secret = "";
         private string regServer = "";
+        private string nodeId = "";
+        private NotifyIcon setupTray;
+        private System.Windows.Forms.Timer blinkTimer;
+        private ContextMenuStrip setupMenu;
+        private Icon setupIconA, setupIconB;
+        private bool setupBlinkOn = false;
+        private bool allowClose = false;
+        private bool trayWaiting = true;
+        private string trayStateText = "等待授权中…";
 
         public SetupForm()
         {
@@ -1374,12 +1686,141 @@ try {
             btnExit.Text = "退出";
             btnExit.Size = new Size(90, 36);
             btnExit.Location = new Point(160, 268);
-            btnExit.Click += delegate { this.DialogResult = DialogResult.Cancel; this.Close(); };
+            btnExit.Click += delegate { FinishDialog(DialogResult.Cancel); };
 
             this.Controls.Add(btnRetry);
             this.Controls.Add(btnExit);
-            this.FormClosing += delegate { closing = true; };
-            this.Shown += delegate { BeginRegister(); };
+            this.ShowInTaskbar = false;
+            SetupTray();
+            this.FormClosing += OnSetupClosing;
+            this.FormClosed += delegate { StopSetupTray(); };
+            this.Shown += delegate { HideToTray(); BeginRegister(); };
+        }
+
+        private static string Trunc(string s, int n)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            return s.Length <= n ? s : s.Substring(0, n);
+        }
+
+        private void SetupTray()
+        {
+            setupMenu = new ContextMenuStrip();
+            ToolStripMenuItem openItem = new ToolStripMenuItem("打开注册窗口");
+            openItem.Click += delegate { ShowFromTray(); };
+            ToolStripMenuItem exitItem = new ToolStripMenuItem("退出");
+            exitItem.Click += delegate { FinishDialog(DialogResult.Cancel); };
+            setupMenu.Items.Add(openItem);
+            setupMenu.Items.Add(new ToolStripSeparator());
+            setupMenu.Items.Add(exitItem);
+
+            setupIconA = TrayApp.MakeIcon(Color.FromArgb(37, 99, 235));
+            setupIconB = TrayApp.MakeIcon(Color.FromArgb(245, 158, 11));
+            setupTray = new NotifyIcon();
+            setupTray.Icon = setupIconA;
+            setupTray.Text = Trunc(Brand.Name + "代理 - " + trayStateText, 63);
+            setupTray.ContextMenuStrip = setupMenu;
+            setupTray.Visible = true;
+            setupTray.DoubleClick += delegate { ShowFromTray(); };
+
+            blinkTimer = new System.Windows.Forms.Timer();
+            blinkTimer.Interval = 550;
+            blinkTimer.Tick += delegate
+            {
+                if (!trayWaiting || setupTray == null) return;
+                setupBlinkOn = !setupBlinkOn;
+                try { setupTray.Icon = setupBlinkOn ? setupIconB : setupIconA; } catch { }
+            };
+            blinkTimer.Start();
+        }
+
+        private void StopSetupTray()
+        {
+            try { if (blinkTimer != null) blinkTimer.Stop(); } catch { }
+            try { if (setupTray != null) { setupTray.Visible = false; setupTray.Dispose(); setupTray = null; } } catch { }
+            try { if (setupMenu != null) { setupMenu.Dispose(); setupMenu = null; } } catch { }
+            try { if (setupIconA != null) { setupIconA.Dispose(); setupIconA = null; } } catch { }
+            try { if (setupIconB != null) { setupIconB.Dispose(); setupIconB = null; } } catch { }
+        }
+
+        private void OnSetupClosing(object sender, FormClosingEventArgs e)
+        {
+            if (!allowClose && e.CloseReason == CloseReason.UserClosing)
+            {
+                e.Cancel = true;
+                HideToTray();
+                return;
+            }
+            closing = true;
+            StopSetupTray();
+        }
+
+        private void HideToTray()
+        {
+            if (this.IsDisposed) return;
+            // 保持窗体 Visible=true（否则 ShowDialog 模态循环会退出），但完全透明并移出屏幕、不占任务栏。
+            this.ShowInTaskbar = false;
+            this.Opacity = 0;
+            this.Location = new Point(-32000, -32000);
+        }
+
+        private void ShowFromTray()
+        {
+            if (this.IsDisposed) return;
+            this.ShowInTaskbar = true;
+            this.Opacity = 1;
+            this.WindowState = FormWindowState.Normal;
+            this.StartPosition = FormStartPosition.CenterScreen;
+            this.CenterToScreen();
+            this.Show();
+            this.Activate();
+            this.BringToFront();
+        }
+
+        private void FinishDialog(DialogResult result)
+        {
+            allowClose = true;
+            try { this.DialogResult = result; } catch { }
+            try { this.Close(); } catch { }
+        }
+
+        private void SetTrayState(string text, bool waiting)
+        {
+            if (this.IsDisposed) return;
+            try
+            {
+                this.BeginInvoke((Action)delegate
+                {
+                    if (this.IsDisposed) return;
+                    trayStateText = text;
+                    trayWaiting = waiting;
+                    if (setupTray != null)
+                    {
+                        setupTray.Text = Trunc(Brand.Name + "代理 - " + text, 63);
+                        if (!waiting) setupTray.Icon = setupIconB;
+                    }
+                    if (blinkTimer != null)
+                    {
+                        if (waiting) { if (!blinkTimer.Enabled) blinkTimer.Start(); }
+                        else blinkTimer.Stop();
+                    }
+                });
+            }
+            catch { }
+        }
+
+        private void NotifyBalloon(string title, string text, ToolTipIcon icon)
+        {
+            if (this.IsDisposed) return;
+            try
+            {
+                this.BeginInvoke((Action)delegate
+                {
+                    if (this.IsDisposed || setupTray == null) return;
+                    try { setupTray.ShowBalloonTip(5000, title, text, icon); } catch { }
+                });
+            }
+            catch { }
         }
 
         private void AddLabel(string text, int x, int y)
@@ -1432,6 +1873,8 @@ try {
             btnRetry.Enabled = false;
             tbUrl.Enabled = false;
             lblStatus.Text = Brand.T("正在向运维中心服务器自动注册本机...");
+            HideToTray();
+            SetTrayState("正在注册，请稍候…", true);
             Thread th = new Thread(RegisterLoop);
             th.IsBackground = true;
             th.Start();
@@ -1489,30 +1932,61 @@ try {
 
         private void RegisterLoop()
         {
+            RunRegisterLoop(true);
+        }
+
+        private void RunRegisterLoop(bool allowResume)
+        {
             try
             {
                 string baseUrl = regServer;
-                Dictionary<string, object> req = new Dictionary<string, object>();
-                req["hostname"] = Environment.MachineName;
-                req["username"] = Environment.UserName;
-                req["os"] = Environment.OSVersion.VersionString;
-                req["ip"] = Helpers.GetLocalIPv4();
-                req["agent_version"] = Brand.Version;
-                req["node_name"] = Environment.MachineName;
-                JavaScriptSerializer js = new JavaScriptSerializer();
-                int httpStatus;
-                string body = HttpJson(baseUrl + "/api/agent/register", "POST", js.Serialize(req), out httpStatus);
-                Dictionary<string, object> res = ParseJson(body);
-                if (res == null || !res.ContainsKey("ok") || !Convert.ToBoolean(res["ok"]))
+                PendingEnrollment pending = allowResume ? PendingEnrollment.Load() : null;
+                bool resumed = pending != null
+                    && !string.IsNullOrEmpty(pending.RegId)
+                    && !string.IsNullOrEmpty(pending.Secret)
+                    && string.Equals((pending.ServerBase ?? "").TrimEnd('/'), baseUrl, StringComparison.OrdinalIgnoreCase);
+                if (resumed)
                 {
-                    string err = res != null && res.ContainsKey("error") ? Convert.ToString(res["error"]) : ("HTTP " + httpStatus);
-                    SetStatus("自动注册失败：" + err + "\r\n请检查与服务器（" + baseUrl + "）的网络连通性后点「重新注册」。", true);
-                    return;
+                    regId = pending.RegId;
+                    secret = pending.Secret;
+                    nodeId = pending.NodeId;
+                    SetStatus("正在检查本机接入申请的审核状态...\r\n审核通过后将自动连接上线；程序会驻留在右下角托盘，无需打开窗口。", false);
+                    SetTrayState("等待授权中…", true);
                 }
-                regId = Convert.ToString(res["reg_id"]);
-                secret = Convert.ToString(res["secret"]);
-                string nodeId = Convert.ToString(res["node_id"]);
-                SetStatus("已自动注册到服务器！\r\n预分配节点：" + nodeId + Brand.T("\r\n状态：等待运维中心审核接入...\r\n审核通过后本机将自动连接，请保持本窗口打开。"), false);
+                else
+                {
+                    Dictionary<string, object> req = new Dictionary<string, object>();
+                    req["hostname"] = Environment.MachineName;
+                    req["username"] = Environment.UserName;
+                    req["os"] = Environment.OSVersion.VersionString;
+                    req["ip"] = Helpers.GetLocalIPv4();
+                    req["agent_version"] = Brand.Version;
+                    req["node_name"] = Environment.MachineName;
+                    JavaScriptSerializer js = new JavaScriptSerializer();
+                    int httpStatus;
+                    string body = HttpJson(baseUrl + "/api/agent/register", "POST", js.Serialize(req), out httpStatus);
+                    Dictionary<string, object> res = ParseJson(body);
+                    if (res == null || !res.ContainsKey("ok") || !Convert.ToBoolean(res["ok"]))
+                    {
+                        string err = res != null && res.ContainsKey("error") ? Convert.ToString(res["error"]) : ("HTTP " + httpStatus);
+                        SetStatus("自动注册失败：" + err + "\r\n请检查与服务器（" + baseUrl + "）的网络连通性；双击右下角托盘图标可重新填写地址并注册。", true);
+                        SetTrayState("自动注册失败，点击查看", false);
+                        NotifyBalloon("自动注册失败", err + "，双击右下角托盘图标可修改服务器地址。", ToolTipIcon.Warning);
+                        return;
+                    }
+                    regId = Convert.ToString(res["reg_id"]);
+                    secret = Convert.ToString(res["secret"]);
+                    nodeId = Convert.ToString(res["node_id"]);
+                    PendingEnrollment pe = new PendingEnrollment();
+                    pe.ServerBase = baseUrl;
+                    pe.RegId = regId;
+                    pe.Secret = secret;
+                    pe.NodeId = nodeId;
+                    PendingEnrollment.Save(pe);
+                    SetStatus("已自动注册到服务器！\r\n预分配节点：" + nodeId + Brand.T("\r\n状态：等待运维中心审核接入...\r\n审核通过后本机将自动连接；程序会驻留在右下角托盘，无需打开窗口。"), false);
+                    SetTrayState("等待授权中…", true);
+                    NotifyBalloon(Brand.T("等待管理员授权"), "已提交本机接入申请（节点 " + nodeId + "）。审核通过后会自动连接上线，可在右下角托盘查看状态。", ToolTipIcon.Info);
+                }
                 int waited = 0;
                 while (!closing)
                 {
@@ -1528,13 +2002,23 @@ try {
                     catch
                     {
                         SetStatus("等待审核中（网络暂时中断，自动重试中，已等待 " + waited + " 秒）...\r\n预分配节点：" + nodeId, false);
+                        SetTrayState("等待授权中…（网络重试）", true);
                         continue;
                     }
                     Dictionary<string, object> sr = ParseJson(stBody);
                     if (sr == null) continue;
                     if (sr.ContainsKey("error") || st >= 400)
                     {
-                        SetStatus("服务器拒绝了本机凭证：" + (sr.ContainsKey("error") ? Convert.ToString(sr["error"]) : ("HTTP " + st)) + "\r\n请点「重新注册」。", true);
+                        if (resumed)
+                        {
+                            PendingEnrollment.Clear();
+                            RunRegisterLoop(false);
+                            return;
+                        }
+                        string err = sr.ContainsKey("error") ? Convert.ToString(sr["error"]) : ("HTTP " + st);
+                        SetStatus("服务器拒绝了本机凭证：" + err + "\r\n请双击右下角托盘图标打开窗口后点「重新注册」。", true);
+                        SetTrayState("接入凭证失效，点击查看", false);
+                        NotifyBalloon("接入凭证失效", err, ToolTipIcon.Warning);
                         return;
                     }
                     string state = sr.ContainsKey("status") ? Convert.ToString(sr["status"]) : "";
@@ -1548,13 +2032,17 @@ try {
                         cfg.Token = accessToken;
                         cfg.NodeName = Environment.MachineName;
                         AgentConfig.Save(cfg);
+                        PendingEnrollment.Clear();
+                        SetTrayState("已授权，正在连接上线…", false);
+                        SetStatus("审核已通过，正在连接上线...", false);
+                        NotifyBalloon(Brand.Name + "代理", "已审核通过，正在连接上线...", ToolTipIcon.Info);
                         if (this.IsDisposed) return;
                         try
                         {
                             this.BeginInvoke((Action)delegate
                             {
-                                this.DialogResult = DialogResult.OK;
-                                this.Close();
+                                if (this.IsDisposed) return;
+                                FinishDialog(DialogResult.OK);
                             });
                         }
                         catch { }
@@ -1562,20 +2050,28 @@ try {
                     }
                     if (state == "rejected")
                     {
-                        SetStatus(Brand.T("运维中心拒绝本次接入申请，请联系运维中心后再点「重新注册」。"), true);
+                        PendingEnrollment.Clear();
+                        SetStatus(Brand.T("运维中心拒绝本次接入申请，请联系运维中心后双击右下角托盘图标点「重新注册」。"), true);
+                        SetTrayState("接入申请被拒绝，点击查看", false);
+                        NotifyBalloon("接入申请被拒绝", "请联系" + Brand.Dept + "后再重新申请。", ToolTipIcon.Warning);
                         return;
                     }
                     if (state == "revoked")
                     {
-                        SetStatus(Brand.T("本机节点已被运维中心删除或授权失效，请联系运维中心后重新注册。"), true);
+                        PendingEnrollment.Clear();
+                        SetStatus(Brand.T("本机节点已被运维中心删除或授权失效，请联系运维中心后双击右下角托盘图标重新注册。"), true);
+                        SetTrayState("授权已失效，点击查看", false);
                         return;
                     }
-                    SetStatus("已自动注册到服务器！\r\n预分配节点：" + nodeId + Brand.T("\r\n状态：等待运维中心审核接入（已等待 ") + waited + " 秒）...\r\n审核通过后本机将自动连接，请保持本窗口打开。", false);
+                    SetStatus("已自动注册到服务器！\r\n预分配节点：" + nodeId + Brand.T("\r\n状态：等待运维中心审核接入（已等待 ") + waited + " 秒）...\r\n审核通过后本机将自动连接；程序会驻留在右下角托盘，无需打开窗口。", false);
+                    SetTrayState("等待授权中…", true);
                 }
             }
             catch (Exception ex)
             {
-                SetStatus("自动注册失败：" + ex.Message + "\r\n请确认能访问服务器后点「重新注册」。", true);
+                SetStatus("自动注册失败：" + ex.Message + "\r\n请确认能访问服务器；双击右下角托盘图标可打开窗口查看并点「重新注册」。", true);
+                SetTrayState("自动注册失败，点击查看", false);
+                NotifyBalloon("自动注册失败", ex.Message, ToolTipIcon.Warning);
             }
         }
     }
@@ -1810,6 +2306,146 @@ try {
         }
     }
 
+    /// <summary>客户端「关于」窗口：展示版本号、节点/服务器信息、功能说明、开源与版权声明。</summary>
+    public class AboutForm : Form
+    {
+        private LinkLabel linkGithub;
+
+        public AboutForm(AgentConfig cfg)
+        {
+            this.Text = "关于 " + Brand.Name;
+            this.FormBorderStyle = FormBorderStyle.FixedDialog;
+            this.MaximizeBox = false;
+            this.MinimizeBox = false;
+            this.StartPosition = FormStartPosition.CenterScreen;
+            this.ClientSize = new Size(600, 600);
+            this.BackColor = Color.White;
+            this.Font = new Font("Microsoft YaHei UI", 9.5f);
+            this.ShowInTaskbar = false;
+
+            Color accent = Color.FromArgb(29, 78, 216);
+            try { if (!string.IsNullOrEmpty(Brand.PrimaryColor)) accent = ColorTranslator.FromHtml(Brand.PrimaryColor); } catch { }
+
+            Panel header = new Panel();
+            header.Dock = DockStyle.Top;
+            header.Height = 108;
+            header.BackColor = accent;
+            this.Controls.Add(header);
+
+            Label title = new Label();
+            title.Text = Brand.Name + " 桌面运维代理";
+            title.Font = new Font("Microsoft YaHei UI", 16f, FontStyle.Bold);
+            title.ForeColor = Color.White;
+            title.AutoSize = true;
+            title.Location = new Point(28, 22);
+            header.Controls.Add(title);
+
+            Label sub = new Label();
+            sub.Text = Brand.Footer + "  ·  " + Brand.Dept;
+            sub.Font = new Font("Microsoft YaHei UI", 9.5f);
+            sub.ForeColor = Color.FromArgb(219, 234, 254);
+            sub.AutoSize = true;
+            sub.Location = new Point(30, 64);
+            header.Controls.Add(sub);
+
+            Label ver = new Label();
+            ver.Text = "v" + Brand.Version;
+            ver.Font = new Font("Consolas", 12f, FontStyle.Bold);
+            ver.ForeColor = Color.White;
+            ver.AutoSize = true;
+            ver.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            ver.Location = new Point(505, 30);
+            header.Controls.Add(ver);
+
+            string serverBase = cfg != null ? (cfg.ServerUrl ?? "") : "";
+            string nodeId = cfg != null ? (cfg.NodeId ?? "") : "";
+            string nodeName = cfg != null ? (cfg.NodeName ?? "") : "";
+
+            AddSection("版本与节点信息", 128);
+            AddLine("客户端版本：v" + Brand.Version, 156);
+            AddLine("节点：" + (string.IsNullOrEmpty(nodeName) ? nodeId : nodeName + "（" + nodeId + "）"), 184);
+            AddLine("服务器：" + serverBase, 212);
+            if (!string.IsNullOrEmpty(Brand.Company)) AddLine("所属单位：" + Brand.Company, 240);
+
+            int y = string.IsNullOrEmpty(Brand.Company) ? 248 : 276;
+            AddSection("功能说明", y);
+            Label desc = new Label();
+            desc.Bounds = new Rectangle(30, y + 28, 540, 86);
+            desc.Text = "面向企业桌面运维的 AI 代理客户端。可通过 MCP 接入 OpenClaw、WorkBuddy、豆包工作、千问办公等平台，在员工授权与白名单范围内执行只读诊断；能力包需经员工确认后生效，全程可审计、可撤销。";
+            desc.ForeColor = Color.FromArgb(51, 65, 85);
+            this.Controls.Add(desc);
+
+            y += 122;
+            AddSection("开源与版权", y);
+            Label lic = new Label();
+            lic.Bounds = new Rectangle(30, y + 28, 540, 24);
+            lic.Text = "DeskOps（云枢桌面运维）开源客户端 · MIT License";
+            lic.ForeColor = Color.FromArgb(51, 65, 85);
+            this.Controls.Add(lic);
+
+            linkGithub = new LinkLabel();
+            linkGithub.Bounds = new Rectangle(30, y + 54, 540, 24);
+            linkGithub.Text = "开源仓库：https://github.com/xrfish/deskops";
+            linkGithub.LinkColor = accent;
+            linkGithub.LinkBehavior = LinkBehavior.HoverUnderline;
+            linkGithub.LinkClicked += delegate
+            {
+                try { Process.Start(new ProcessStartInfo("https://github.com/xrfish/deskops") { UseShellExecute = true }); } catch { }
+            };
+            this.Controls.Add(linkGithub);
+
+            Label copyright = new Label();
+            copyright.Bounds = new Rectangle(30, y + 86, 540, 24);
+            copyright.Text = "Copyright © 2026 xrfish. All rights reserved.";
+            copyright.Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold);
+            copyright.ForeColor = Color.FromArgb(30, 41, 59);
+            this.Controls.Add(copyright);
+
+            Label notice = new Label();
+            notice.Bounds = new Rectangle(30, y + 112, 540, 22);
+            notice.Text = "使用、复制、修改或分发本客户端及衍生作品时，请保留版权声明、LICENSE 与 NOTICE。";
+            notice.Font = new Font("Microsoft YaHei UI", 8.5f);
+            notice.ForeColor = Color.FromArgb(100, 116, 139);
+            this.Controls.Add(notice);
+
+            Button btnOk = new Button();
+            btnOk.Text = "确定";
+            btnOk.Size = new Size(96, 34);
+            btnOk.Location = new Point(480, 552);
+            btnOk.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
+            btnOk.DialogResult = DialogResult.OK;
+            btnOk.FlatStyle = FlatStyle.Flat;
+            btnOk.FlatAppearance.BorderSize = 0;
+            btnOk.BackColor = accent;
+            btnOk.ForeColor = Color.White;
+            btnOk.Cursor = Cursors.Hand;
+            this.Controls.Add(btnOk);
+            this.AcceptButton = btnOk;
+            this.CancelButton = btnOk;
+        }
+
+        private void AddSection(string text, int y)
+        {
+            Label l = new Label();
+            l.Text = text;
+            l.Font = new Font("Microsoft YaHei UI", 10.5f, FontStyle.Bold);
+            l.ForeColor = Color.FromArgb(15, 23, 42);
+            l.AutoSize = true;
+            l.Location = new Point(28, y);
+            this.Controls.Add(l);
+        }
+
+        private void AddLine(string text, int y)
+        {
+            Label l = new Label();
+            l.Text = text;
+            l.ForeColor = Color.FromArgb(51, 65, 85);
+            l.AutoSize = false;
+            l.Bounds = new Rectangle(32, y, 536, 24);
+            this.Controls.Add(l);
+        }
+    }
+
     public class TrayApp : ApplicationContext
     {
         private AgentConfig cfg;
@@ -1820,6 +2456,8 @@ try {
         private ToolStripMenuItem disconnectItem;
         private ToolStripMenuItem infoItem;
         private ToolStripMenuItem syncCapItem;
+        private ToolStripMenuItem checkUpdateItem;
+        private System.Threading.Timer updateTimer;
         private ToolStripMenuItem capInfoItem;
         private ToolStripMenuItem directItem;
         private Control invoker;
@@ -1831,9 +2469,11 @@ try {
         private string nodeTitle = "";
         private RemoteBannerForm remoteBanner;
         private bool directManaged = false;
+        private bool helpPending = false;
         private ConfirmDialog sessionDialog = null;
         private string sessionDialogSid = "";
         private ConfirmDialog actionDialog = null;
+        private HelpRequestForm helpForm = null;
         public string CurrentSessionId { get { return currentSessionId; } }
         public bool DirectManaged { get { return directManaged; } }
 
@@ -1859,12 +2499,16 @@ try {
             infoItem.Click += delegate { ShowInfo(); };
             syncCapItem = new ToolStripMenuItem("同步能力包（拉取/更新）");
             syncCapItem.Click += delegate { SyncCapabilities(); };
+            checkUpdateItem = new ToolStripMenuItem("检查更新");
+            checkUpdateItem.Click += delegate { AgentUpdater.CheckInBackground(cfg, this, true); };
             capInfoItem = new ToolStripMenuItem("查看已接收能力包");
             capInfoItem.Click += delegate { ShowCapabilitiesInfo(); };
             directItem = new ToolStripMenuItem(Brand.T("运维中心直管（免确认）"));
             directItem.CheckOnClick = false;
             directItem.Enabled = false;
             directItem.Click += delegate { ToggleDirectManaged(); };
+            ToolStripMenuItem aboutItem = new ToolStripMenuItem("关于 " + Brand.Name + "代理");
+            aboutItem.Click += delegate { ShowAbout(); };
             ToolStripMenuItem exitItem = new ToolStripMenuItem("退出");
             exitItem.Click += delegate { ExitApp(); };
 
@@ -1874,9 +2518,11 @@ try {
             menu.Items.Add(disconnectItem);
             menu.Items.Add(infoItem);
             menu.Items.Add(syncCapItem);
+            menu.Items.Add(checkUpdateItem);
             menu.Items.Add(capInfoItem);
             menu.Items.Add(directItem);
             menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(aboutItem);
             menu.Items.Add(exitItem);
 
             tray = new NotifyIcon();
@@ -1892,14 +2538,20 @@ try {
             {
                 Brand.Fetch(cfg.ServerUrl);
                 Ui(delegate { ApplyBrandLabels(); });
+                try { Thread.Sleep(1200); AgentUpdater.CheckInBackground(cfg, this, false); } catch { }
             });
+            try
+            {
+                updateTimer = new System.Threading.Timer(delegate { AgentUpdater.CheckInBackground(cfg, this, false); }, null, TimeSpan.FromMinutes(10), TimeSpan.FromHours(2));
+            }
+            catch { }
         }
 
         public void ApplyBrandLabels()
         {
             try
             {
-                if (helpItem != null) helpItem.Text = Brand.HelpTitle;
+                if (helpItem != null) helpItem.Text = Brand.HelpTitle + (helpPending ? "（申请中）" : "");
                 if (directItem != null) directItem.Text = Brand.Dept + "直管（免确认）";
                 if (capInfoItem != null) capInfoItem.Text = "查看已接收能力包（" + CapabilityStore.Count + "）";
                 if (tray != null)
@@ -1927,10 +2579,48 @@ try {
                 if (tray == null) return;
                 if (!string.IsNullOrEmpty(currentSessionId)) { tray.Icon = iconBusy; return; }
                 bool on = client != null && client.IsOnline;
+                if (helpPending && on) { tray.Icon = iconBusy; return; }
                 if (on) tray.Icon = brandIcon != null ? brandIcon : iconOnline;
                 else tray.Icon = iconOffline;
             }
             catch { }
+        }
+
+        public void SetHelpPending(bool pending, string detail)
+        {
+            Ui(delegate
+            {
+                helpPending = pending;
+                if (pending)
+                {
+                    if (helpItem != null) helpItem.Text = Brand.HelpTitle + "（申请中）";
+                }
+                else
+                {
+                    if (helpItem != null) helpItem.Text = Brand.HelpTitle;
+                }
+                if (!string.IsNullOrEmpty(currentSessionId))
+                {
+                    if (statusItem != null) statusItem.Text = "状态：协助中";
+                    if (tray != null) tray.Text = Truncate(Brand.Name + "代理 - 协助中 - " + nodeTitle, 63);
+                    return;
+                }
+                bool on = client != null && client.IsOnline;
+                string st;
+                if (pending)
+                {
+                    string d = string.IsNullOrEmpty(detail) ? Brand.T("等待运维中心接入") : detail;
+                    st = "申请中 · " + d;
+                    if (tray != null) tray.Text = Truncate(Brand.Name + "代理 - 申请中 - " + nodeTitle, 63);
+                }
+                else
+                {
+                    st = on ? ("在线" + (directManaged ? " · " + Brand.Dept + "直管" : "")) : "离线";
+                    if (tray != null) tray.Text = Truncate(Brand.Name + "代理 - " + (on ? "在线" : "离线") + " - " + nodeTitle, 63);
+                }
+                if (statusItem != null) statusItem.Text = "状态：" + st;
+                RefreshTrayIcon();
+            });
         }
 
         private void SyncCapabilities()
@@ -1942,6 +2632,17 @@ try {
             }
             client.RequestCapabilitySync();
             Balloon("正在同步能力包", "已向" + Brand.Dept + "服务器请求最新能力包；如有待确认能力包会弹窗由您确认，未确认不会生效。", ToolTipIcon.Info);
+        }
+
+        private void ShowAbout()
+        {
+            Ui(delegate
+            {
+                using (AboutForm f = new AboutForm(cfg))
+                {
+                    f.ShowDialog();
+                }
+            });
         }
 
         private void ShowCapabilitiesInfo()
@@ -1995,7 +2696,7 @@ try {
             return s.Length <= n ? s : s.Substring(0, n);
         }
 
-        private static Icon MakeIcon(Color c)
+        internal static Icon MakeIcon(Color c)
         {
             Bitmap bmp = new Bitmap(32, 32);
             using (Graphics g = Graphics.FromImage(bmp))
@@ -2031,11 +2732,17 @@ try {
         {
             Ui(delegate
             {
-                statusItem.Text = "状态：" + text;
-                tray.Text = Truncate(Brand.T("云枢桌面运维代理 - ") + (online ? "在线" : "离线") + " - " + nodeTitle, 63);
-                if (string.IsNullOrEmpty(currentSessionId))
-                    tray.Icon = online ? (brandIcon != null ? brandIcon : iconOnline) : iconOffline;
+                string st = text;
+                string tag = online ? "在线" : "离线";
+                if (helpPending && online)
+                {
+                    st = "申请中" + (text.IndexOf("直管") >= 0 ? " · " + Brand.Dept + "直管" : "");
+                    tag = "申请中";
+                }
+                statusItem.Text = "状态：" + st;
+                tray.Text = Truncate(Brand.T("云枢桌面运维代理 - ") + tag + " - " + nodeTitle, 63);
                 if (directItem != null) directItem.Enabled = online;
+                RefreshTrayIcon();
             });
         }
 
@@ -2079,7 +2786,23 @@ try {
             {
                 currentSessionId = busy ? sessionId : "";
                 disconnectItem.Enabled = busy;
-                tray.Icon = busy ? iconBusy : iconOnline;
+                if (busy)
+                {
+                    statusItem.Text = "状态：协助中";
+                    tray.Text = Truncate(Brand.T("云枢桌面运维代理 - 协助中 - ") + nodeTitle, 63);
+                }
+                else if (helpPending)
+                {
+                    statusItem.Text = "状态：申请中 · " + Brand.T("等待运维中心接入");
+                    tray.Text = Truncate(Brand.T("云枢桌面运维代理 - 申请中 - ") + nodeTitle, 63);
+                }
+                else
+                {
+                    bool on = client != null && client.IsOnline;
+                    statusItem.Text = "状态：" + (on ? ("在线" + (directManaged ? " · " + Brand.Dept + "直管" : "")) : "离线");
+                    tray.Text = Truncate(Brand.T("云枢桌面运维代理 - ") + (on ? "在线" : "离线") + " - " + nodeTitle, 63);
+                }
+                RefreshTrayIcon();
             });
         }
 
@@ -2093,6 +2816,11 @@ try {
 
         public void RequestHelp()
         {
+            if (helpForm != null)
+            {
+                try { helpForm.Activate(); helpForm.BringToFront(); } catch { }
+                return;
+            }
             if (client == null || !client.IsOnline)
             {
                 Balloon(Brand.T("云枢桌面运维代理"), "当前离线，无法发送申请，请检查网络后稍后再试。", ToolTipIcon.Warning);
@@ -2102,10 +2830,22 @@ try {
             ApplyBrandLabels();
             using (HelpRequestForm form = new HelpRequestForm(hf))
             {
-                if (form.ShowDialog() != DialogResult.OK) return;
-                client.SendHelpRequest(form.Description, form.ProblemType, form.ConsentGiven);
-                Balloon("协助申请已提交", "问题类型：" + form.ProblemType + Brand.T("\r\n运维中心会收到提醒并接入协助，请保持客户端在线。"), ToolTipIcon.Info);
+                helpForm = form;
+                try
+                {
+                    if (form.ShowDialog() != DialogResult.OK) return;
+                    client.SendHelpRequest(form.Description, form.ProblemType, form.ConsentGiven);
+                    SetHelpPending(true, Brand.T("等待运维中心接入"));
+                    Balloon("协助申请已提交（申请中）", "问题类型：" + form.ProblemType + Brand.T("\r\n当前状态：申请中，等待运维中心接入。运维中心会收到提醒并接入协助，请保持客户端在线。"), ToolTipIcon.Info);
+                }
+                finally { helpForm = null; }
             }
+        }
+
+        /// <summary>二次启动客户端时唤起已存在实例的员工申请窗口（同一 Windows 会话只允许一个客户端进程）。</summary>
+        public void ActivateFromSecondInstance()
+        {
+            Ui(delegate { RequestHelp(); });
         }
 
         private void DisconnectSession()
@@ -2273,8 +3013,14 @@ try {
             return result;
         }
 
+        public void ExitForUpdate()
+        {
+            Ui(delegate { ExitApp(); });
+        }
+
         private void ExitApp()
         {
+            try { if (updateTimer != null) { updateTimer.Dispose(); updateTimer = null; } } catch { }
             try { if (client != null) client.Stop(); } catch { }
             try { tray.Visible = false; tray.Dispose(); } catch { }
             ExitThread();
@@ -2373,7 +3119,7 @@ try {
             rdRunning = true;
             Thread th = new Thread(delegate () { RemoteCaptureLoop(sid, fps, maxWidth, quality); });
             th.IsBackground = true;
-            th.Name = "DeskOpsRemoteDesktop";
+            th.Name = "HkOpsRemoteDesktop";
             rdThread = th;
             th.Start();
             tray.OnRemoteDesktopActive(sid, true);
@@ -2668,6 +3414,9 @@ try {
                     Brand.SyncAutostart();
                 }
                 tray.ApplyDirectManaged(dm, false);
+                bool hp = false;
+                try { hp = msg.ContainsKey("help_pending") && Convert.ToBoolean(msg["help_pending"]); } catch { }
+                tray.SetHelpPending(hp, hp ? Brand.T("等待运维中心接入") : "");
                 tray.SetStatus(true, "在线" + (dm ? " · " + Brand.Dept + "直管" : ""));
                 tray.Balloon(Brand.Name + "代理", "已连接" + Brand.Dept + "服务器，节点 " + cfg.NodeId + " 在线。", ToolTipIcon.Info);
                 try { await SendCapabilitySyncAsync(ct); } catch { }
@@ -2840,7 +3589,14 @@ try {
             }
             if (type == "help_ack")
             {
-                tray.Balloon("协助申请已收到", Helpers.DictStr(msg, "message", "请保持客户端在线"), ToolTipIcon.Info);
+                tray.SetHelpPending(true, Brand.T("已收到，等待运维中心接入"));
+                tray.Balloon("协助申请已收到（申请中）", Helpers.DictStr(msg, "message", "请保持客户端在线"), ToolTipIcon.Info);
+                return;
+            }
+            if (type == "help_resolved")
+            {
+                tray.SetHelpPending(false, "");
+                tray.Balloon("协助申请已处理", Helpers.DictStr(msg, "message", Brand.T("运维中心已处理您的协助申请。")), ToolTipIcon.Info);
                 return;
             }
             if (type == "action")
@@ -3606,17 +4362,72 @@ try {
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             Native.SetProcessDPIAware();
-            AgentConfig config = AgentConfig.Load();
-            if (config == null)
+
+            // 单实例保护：同一 Windows 会话只允许一个员工端进程（--elevate-dns / --enroll / --print-config 辅助模式不受限）。
+            const string mutexName = @"Local\DeskOpsAgent_SingleInstance_v1";
+            const string activateEventName = @"Local\DeskOpsAgent_Activate_v1";
+            bool createdNew;
+            Mutex singleInstance = new Mutex(true, mutexName, out createdNew);
+            if (!createdNew)
             {
-                using (SetupForm sf = new SetupForm())
+                for (int attempt = 0; attempt < 8; attempt++)
                 {
-                    if (sf.ShowDialog() != DialogResult.OK) return 0;
+                    try
+                    {
+                        using (EventWaitHandle ev = EventWaitHandle.OpenExisting(activateEventName))
+                        {
+                            ev.Set();
+                            break;
+                        }
+                    }
+                    catch { Thread.Sleep(80); }
                 }
-                config = AgentConfig.Load();
-                if (config == null) return 1;
+                try { singleInstance.Dispose(); } catch { }
+                return 0;
             }
-            Application.Run(new TrayApp(config));
+
+            EventWaitHandle activateEvent = null;
+            try
+            {
+                AgentConfig config = AgentConfig.Load();
+                if (config == null)
+                {
+                    using (SetupForm sf = new SetupForm())
+                    {
+                        if (sf.ShowDialog() != DialogResult.OK) return 0;
+                    }
+                    config = AgentConfig.Load();
+                    if (config == null) return 1;
+                }
+                TrayApp trayApp = new TrayApp(config);
+                activateEvent = new EventWaitHandle(false, EventResetMode.AutoReset, activateEventName);
+                Thread listener = new Thread(delegate()
+                {
+                    while (true)
+                    {
+                        try
+                        {
+                            if (!activateEvent.WaitOne(500)) continue;
+                            try { trayApp.ActivateFromSecondInstance(); } catch { }
+                        }
+                        catch (ObjectDisposedException) { break; }
+                        catch { Thread.Sleep(150); }
+                    }
+                });
+                listener.IsBackground = true;
+                listener.Start();
+                Application.Run(trayApp);
+            }
+            finally
+            {
+                if (activateEvent != null)
+                {
+                    try { activateEvent.Set(); } catch { }
+                    try { activateEvent.Dispose(); } catch { }
+                }
+                try { singleInstance.ReleaseMutex(); } catch { }
+                try { singleInstance.Dispose(); } catch { }
+            }
             return 0;
         }
     }

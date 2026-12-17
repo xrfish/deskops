@@ -40,6 +40,8 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 import uvicorn
 
 VERSION = "0.8.0"
+AGENT_VERSION = "0.8.4"
+AGENT_UPDATE_NOTES = "客户端新增「关于」窗口：版本号、节点与服务器信息、功能说明、开源与版权声明"
 BASE = Path(
     os.environ.get("DESKOPS_HOME")
     or os.environ.get("HKOPS_HOME")
@@ -1677,6 +1679,9 @@ async def agent_ws(websocket: WebSocket) -> None:
             )
             DB.commit()
         audit("agent_online", node_id=node_id, name=row["name"])
+        help_pending_hello = bool(row["help_requested"]) and (
+            (row["help_requested_at"] or 0) + int(CFG.get("help_request_ttl", 1800)) > now()
+        )
         await websocket.send_text(
             json.dumps(
                 {
@@ -1686,6 +1691,7 @@ async def agent_ws(websocket: WebSocket) -> None:
                     "employee_name": row["employee_name"],
                     "heartbeat_interval": 15,
                     "direct_managed": bool(row.get("direct_managed")),
+                    "help_pending": help_pending_hello,
                     "server_time": now(),
                     "brand": public_brand(),
                 },
@@ -2888,6 +2894,48 @@ async def api_brand() -> JSONResponse:
     return JSONResponse({"ok": True, **public_brand()}, headers={"Cache-Control": "no-store"})
 
 
+@app.get("/api/agent/update-info")
+async def api_agent_update_info(current: str = "") -> JSONResponse:
+    """员工端自动更新信息：客户端对比版本号，按 SHA-256 校验后静默升级。"""
+    tpl = TEMPLATES_DIR / "DeskOpsAgent.exe"
+    if not tpl.exists():
+        return JSONResponse(status_code=404, content={"ok": False, "error": "服务端尚未上传员工端模板"}, headers={"Cache-Control": "no-store"})
+    data = tpl.read_bytes()
+    sha = hashlib.sha256(data).hexdigest()
+    return JSONResponse(
+        {
+            "ok": True,
+            "version": AGENT_VERSION,
+            "current": current,
+            "sha256": sha,
+            "size": len(data),
+            "url": "/download/agent/latest",
+            "notes": AGENT_UPDATE_NOTES,
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.get("/download/agent/latest")
+async def download_agent_latest() -> Response:
+    """公开下载最新员工端程序（客户端自动更新与人工重装共用）。"""
+    tpl = TEMPLATES_DIR / "DeskOpsAgent.exe"
+    if not tpl.exists():
+        return JSONResponse(status_code=404, content={"ok": False, "error": "服务端尚未上传员工端模板"}, headers={"Cache-Control": "no-store"})
+    data = tpl.read_bytes()
+    sha = hashlib.sha256(data).hexdigest()
+    return Response(
+        content=data,
+        media_type="application/vnd.microsoft.portable-executable",
+        headers={
+            "Content-Disposition": 'attachment; filename="DeskOpsAgent.exe"',
+            "X-DeskOps-Sha256": sha,
+            "X-DeskOps-Version": AGENT_VERSION,
+            "Cache-Control": "no-store",
+        },
+    )
+
+
 @app.post("/api/agent/register")
 async def agent_register(request: Request) -> JSONResponse:
     try:
@@ -2966,7 +3014,7 @@ async def agent_enrollment_status(request: Request) -> JSONResponse:
         out["message"] = "%s已审核通过，本机正在接入" % brand_dept()
     elif status == "pending":
         out["poll_seconds"] = 3
-        out["message"] = "等待%s审核接入，请保持程序窗口打开" % brand_dept()
+        out["message"] = "等待%s审核接入，程序可在托盘中静默等待" % brand_dept()
     elif status == "rejected":
         out["message"] = "本次接入申请被%s拒绝，请联系%s处理" % (brand_dept(), brand_dept())
     elif status == "revoked":
@@ -4097,6 +4145,10 @@ async def admin_help_handled(req_id: int, request: Request) -> Response:
             )
         DB.commit()
     audit("help_handled", operator=actor, node_id=row["node_id"], request_id=req_id)
+    try:
+        await send_node(row["node_id"], {"type": "help_resolved", "id": req_id, "message": "%s已处理您的协助申请。" % brand_dept()})
+    except Exception:
+        pass
     return JSONResponse({"ok": True, "id": req_id, "status": "handled"})
 
 

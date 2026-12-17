@@ -1,4 +1,4 @@
-# 云枢桌面运维 DeskOps v0.8.0
+# 云枢桌面运维 DeskOps v0.8.4
 
 **开发者 / Author：xrfish** ｜ **版权 / Copyright：Copyright (c) 2026 xrfish** ｜ **协议 / License：MIT License**
 
@@ -27,7 +27,7 @@
 | 服务端控制面 | Python 3 + FastAPI + uvicorn + SQLite | REST API、WebSocket `/agent/ws`（员工端长连接）、Streamable HTTP MCP `/mcp`、品牌与客户端生成、通知渠道、能力包与审计 |
 | Web 管理后台 | `/admin` 单页 Web | 节点、协助申请、会话、员工电脑注册审核、MCP 授权/吊销/拉黑、问题类型、通知渠道、品牌 Logo 与客户端生成、能力包规则集、运行设置、审计日志 |
 | MCP 接入端 | HTTP `/mcp`（Streamable HTTP） | 供支持 MCP 的 AI 接入；支持主 Token 与设备独立凭证；设备默认待授权，后台可吊销/拉黑/解除拉黑 |
-| 员工端 | Windows C# WinForms 托盘程序 `DeskOpsAgent.exe` | 自动注册、申请协助、确认弹窗、能力包接收确认与同步、白名单动作执行、远程桌面采集、处理结果展示、开机自启 |
+| 员工端 | Windows C# WinForms 托盘程序 `DeskOpsAgent.exe` | 自动注册（托盘闪烁等待授权）、申请协助、确认弹窗、能力包接收确认与同步、白名单动作执行、远程桌面采集、处理结果展示、关于窗口（版本号/版权）、开机自启、自动更新 |
 | 管理端 | Windows C# WinForms 程序 `DeskOpsAdmin.exe` | 轮询提醒、弹窗/托盘气泡/提示音、复制协助说明、查看远程桌面、发送处理结果、节点直管、MCP 授权、设置（含开机自启） |
 | 能力包引擎 | 服务端规则集 + 客户端本地规则执行 | 规则集只编排白名单基础动作；下发 → 员工确认 → 生效；拒绝/未确认/撤销/版本不一致均不可执行 |
 
@@ -41,7 +41,8 @@
 - 已允许的会话内只允许执行白名单动作：`sys_info`、`net_diag`、`port_test`、`installed_apps`、`dns_flush`、`dns_set_dhcp`、`dns_set_company`；DNS 修改类动作默认还会二次确认；
 - 支持人工远程桌面：员工端顶部有悬浮条「断开协助」，员工随时可断开；
 - 处理完成后，管理端/AI 以「问题是什么 / 怎么出现的 / 怎么解决的」三段式结果推送回员工端；
-- 员工端支持查看节点信息、同步能力包、查看已接收能力包、直管开关、断开当前协助。
+- 员工端支持查看节点信息、同步能力包、查看已接收能力包、直管开关、断开当前协助；
+- 员工端托盘菜单「关于」展示客户端版本号、节点与服务器信息、功能说明及开源版权声明（Copyright (c) 2026 xrfish，MIT License）。
 
 **MCP 安全管理**
 
