@@ -649,6 +649,11 @@ function render(data) {
   lastOverviewData = data;
   if (data.brand) applyBrandUI(data.brand);
   if (data.brand_full && !brandConfigLoaded) { latestBrandFull = data.brand_full; renderBrandForm(data.brand_full, data.runtime_settings || {}, data.templates || {}); }
+  if (data.runtime_settings) {
+    const rta = $("rtAdminAutostart"), rtg = $("rtAgentAutostart");
+    if (rta && document.activeElement !== rta) rta.checked = !!data.runtime_settings.admin_autostart;
+    if (rtg && document.activeElement !== rtg) rtg.checked = !!data.runtime_settings.agent_autostart;
+  }
   renderBuilds(data.builds || [], data.templates || {});
   const s = data.stats || {};
   $("stNodesOnline").textContent = (s.nodes_online || 0) + " / " + (s.nodes_total || 0);
