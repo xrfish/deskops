@@ -1288,6 +1288,7 @@ namespace DeskOpsAdmin
 
         private NotifyIcon tray;
         private ToolStripMenuItem trayStatusItem;
+        private ToolStripMenuItem trayAutoStartItem;
         private ToolStripMenuItem trayMuteItem;
         private Icon appIcon;
         private System.Windows.Forms.Timer pollTimer;
@@ -1320,6 +1321,7 @@ namespace DeskOpsAdmin
 
         private NumericUpDown numPoll, numRepeat;
         private CheckBox cbSound, cbPopup, cbTray, cbAutoStart;
+        private Button btnAutoStartToggle;
         private TextBox tbSetServer, tbSetUser;
 
         private TabPage tabHelpForm;
@@ -1368,6 +1370,7 @@ namespace DeskOpsAdmin
             startMinimized = minimized;
             cfg = AdminConfig.Load();
             this.Text = Brand.Name + " · " + Brand.Dept + "管理端";
+            this.AutoScaleMode = AutoScaleMode.None;
             this.Font = new Font("Microsoft YaHei UI", 9.5f);
             this.Size = new Size(1220, 780);
             this.MinimumSize = new Size(1040, 660);
@@ -1410,6 +1413,8 @@ namespace DeskOpsAdmin
             ContextMenuStrip menu = new ContextMenuStrip();
             ToolStripMenuItem openItem = new ToolStripMenuItem("打开管理端");
             openItem.Click += delegate { ShowMainWindow(); };
+            trayAutoStartItem = new ToolStripMenuItem("开机自动启动管理端");
+            trayAutoStartItem.Click += delegate { SetAdminAutoStart(!Brand.AdminAutostart, true); };
             trayStatusItem = new ToolStripMenuItem("待处理协助：-");
             trayStatusItem.Enabled = false;
             trayMuteItem = new ToolStripMenuItem("临时静音提醒");
@@ -1429,6 +1434,7 @@ namespace DeskOpsAdmin
                 this.Close();
             };
             menu.Items.Add(openItem);
+            menu.Items.Add(trayAutoStartItem);
             menu.Items.Add(trayStatusItem);
             menu.Items.Add(trayMuteItem);
             menu.Items.Add(new ToolStripSeparator());
@@ -1642,6 +1648,7 @@ namespace DeskOpsAdmin
                 if (lblHeaderTitle != null) lblHeaderTitle.Text = title;
                 if (lblLoginSub != null) lblLoginSub.Text = Brand.Company.Length > 0 ? (Brand.Company + " · 协助与接入提醒") : "员工发起协助 / 电脑自动注册 / MCP 授权 实时提醒";
                 if (lblHeaderSub != null) lblHeaderSub.Text = Brand.Dept + " AI · 员工协助申请提醒 · 自动注册审核 · MCP 授权 · 协助会话";
+                RefreshAutoStartUi();
                 UpdateTrayText();
             }
             catch { }
@@ -1687,6 +1694,7 @@ namespace DeskOpsAdmin
             // Header
             Panel header = new Panel();
             header.Dock = DockStyle.Fill;
+            header.Size = new Size(1220, 66);
             header.BackColor = Color.FromArgb(18, 52, 92);
             root.Controls.Add(header, 0, 0);
 
@@ -1704,8 +1712,14 @@ namespace DeskOpsAdmin
             sub.Text = Brand.Dept + " AI · 员工协助申请提醒 · 自动注册审核 · MCP 授权 · 协助会话";
             sub.ForeColor = Color.FromArgb(190, 210, 235);
             sub.Location = new Point(22, 42);
-            sub.Size = new Size(700, 20);
+            sub.Size = new Size(560, 20);
             header.Controls.Add(sub);
+
+            btnAutoStartToggle = MakeButton("开机自启：已开启", Color.FromArgb(22, 163, 74), delegate { SetAdminAutoStart(!Brand.AdminAutostart, true); });
+            btnAutoStartToggle.Location = new Point(610, 18);
+            btnAutoStartToggle.Size = new Size(140, 30);
+            btnAutoStartToggle.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            header.Controls.Add(btnAutoStartToggle);
 
             btnRefreshMain = new Button();
             btnRefreshMain.Text = "立即刷新";
@@ -2346,7 +2360,7 @@ namespace DeskOpsAdmin
             cbSound = new CheckBox(); cbSound.Text = "新协助申请时播放提示音"; cbSound.AutoSize = true; cbSound.Location = new Point(20, y); p.Controls.Add(cbSound); y += 30;
             cbPopup = new CheckBox(); cbPopup.Text = "新协助申请时在屏幕右下角弹出提醒卡片"; cbPopup.AutoSize = true; cbPopup.Location = new Point(20, y); p.Controls.Add(cbPopup); y += 30;
             cbTray = new CheckBox(); cbTray.Text = "点击关闭窗口时最小化到托盘（继续接收提醒）"; cbTray.AutoSize = true; cbTray.Location = new Point(20, y); p.Controls.Add(cbTray); y += 30;
-            cbAutoStart = new CheckBox(); cbAutoStart.Text = "开机自动启动管理端（随 Windows 登录启动，后台统一控制）"; cbAutoStart.AutoSize = true; cbAutoStart.Location = new Point(20, y); p.Controls.Add(cbAutoStart); y += 44;
+            cbAutoStart = new CheckBox(); cbAutoStart.Text = "随 Windows 登录自动启动管理端（以托盘方式运行）"; cbAutoStart.AutoSize = true; cbAutoStart.Location = new Point(20, y); p.Controls.Add(cbAutoStart); y += 44;
 
             Button btnSave = MakeButton("保存设置", Color.FromArgb(25, 90, 170), delegate { SaveSettings(); });
             btnSave.Location = new Point(20, y);
@@ -2360,7 +2374,7 @@ namespace DeskOpsAdmin
             y += 44;
 
             Label tip = new Label();
-            tip.Text = "开机自启：可在网页后台「品牌与客户端生成」或此处勾选，登录后自动写入当前用户启动项（--minimized 启动后驻留托盘）。\r\n" +
+            tip.Text = "开机自启：顶部「开机自启」按钮、托盘右键菜单或此处均可切换；开启后写入当前 Windows 用户启动项（--minimized 启动后驻留托盘），并同步到网页后台「运行设置」。\r\n" +
                        "提醒渠道：管理端弹窗/托盘气泡/提示音 + 服务端钉钉私信管理员；两边互为兜底。";
             tip.ForeColor = Color.FromArgb(100, 112, 128);
             tip.Location = new Point(20, y);
@@ -2393,7 +2407,74 @@ namespace DeskOpsAdmin
             cbSound.Checked = cfg.SoundEnabled;
             cbPopup.Checked = cfg.PopupEnabled;
             cbTray.Checked = cfg.MinimizeToTray;
-            if (cbAutoStart != null) cbAutoStart.Checked = Brand.AdminAutostart;
+            RefreshAutoStartUi();
+        }
+
+        private void RefreshAutoStartUi()
+        {
+            bool on = Brand.AdminAutostart;
+            if (btnAutoStartToggle != null)
+            {
+                btnAutoStartToggle.Text = on ? "开机自启：已开启" : "开机自启：已关闭";
+                btnAutoStartToggle.BackColor = on ? Color.FromArgb(22, 163, 74) : Color.FromArgb(100, 116, 139);
+                btnAutoStartToggle.ForeColor = Color.White;
+            }
+            if (trayAutoStartItem != null) trayAutoStartItem.Checked = on;
+            if (cbAutoStart != null) cbAutoStart.Checked = on;
+        }
+
+        /// <summary>修改管理端开机自启：同步服务端运行设置 + 当前 Windows 用户启动项。</summary>
+        private bool SetAdminAutoStart(bool enabled, bool interactive)
+        {
+            if (!loggedIn || api == null)
+            {
+                if (interactive) MessageBox.Show("请先登录管理端后再设置开机自启。", "提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                RefreshAutoStartUi();
+                return false;
+            }
+            bool old = Brand.AdminAutostart;
+            if (old != enabled)
+            {
+                try
+                {
+                    api.UpdateRuntimeSettings(enabled);
+                }
+                catch (ApiException ex)
+                {
+                    if (ex.StatusCode == 401) { Logout(); return false; }
+                    if (interactive) MessageBox.Show("开机启动配置同步失败：" + ex.Message, "提示", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    SetStatus("开机启动配置同步失败：" + ex.Message, true);
+                    RefreshAutoStartUi();
+                    return false;
+                }
+                catch (Exception ex)
+                {
+                    if (interactive) MessageBox.Show("开机启动配置同步失败：" + ex.Message, "提示", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    SetStatus("开机启动配置同步失败：" + ex.Message, true);
+                    RefreshAutoStartUi();
+                    return false;
+                }
+            }
+            Brand.AdminAutostart = enabled;
+            lastAutoStartApplied = enabled;
+            AdminConfig.ApplyAutoStart(enabled);
+            cfg.AutoStart = enabled;
+            AdminConfig.Save(cfg);
+            bool actual = AdminConfig.IsAutoStartEnabled();
+            RefreshAutoStartUi();
+            if (enabled != actual)
+            {
+                if (interactive) MessageBox.Show(enabled ? "写入 Windows 启动项失败，请检查当前用户权限后重试。" : "移除 Windows 启动项失败，请检查当前用户权限后重试。", "提示", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                SetStatus("开机自启写入失败", true);
+                return false;
+            }
+            if (interactive)
+            {
+                string msg = enabled ? "管理端开机自启已开启，下次登录 Windows 将自动以托盘方式启动。" : "管理端开机自启已关闭。";
+                SetStatus(msg, false);
+                MessageBox.Show(msg, "提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            return true;
         }
 
         private void SaveSettings()
@@ -2405,29 +2486,7 @@ namespace DeskOpsAdmin
             cfg.PopupEnabled = cbPopup.Checked;
             cfg.MinimizeToTray = cbTray.Checked;
             bool wantAutoStart = cbAutoStart != null && cbAutoStart.Checked;
-            bool changedAutoStart = wantAutoStart != Brand.AdminAutostart;
-            if (changedAutoStart && api != null)
-            {
-                try
-                {
-                    api.UpdateRuntimeSettings(wantAutoStart);
-                    Brand.AdminAutostart = wantAutoStart;
-                    lastAutoStartApplied = wantAutoStart;
-                }
-                catch (ApiException ex)
-                {
-                    if (ex.StatusCode == 401) { Logout(); return; }
-                    MessageBox.Show("开机启动配置同步失败：" + ex.Message, "提示", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                    return;
-                }
-                catch (Exception ex)
-                {
-                    MessageBox.Show("开机启动配置同步失败：" + ex.Message, "提示", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                    return;
-                }
-            }
-            AdminConfig.ApplyAutoStart(Brand.AdminAutostart);
-            cfg.AutoStart = Brand.AdminAutostart;
+            if (!SetAdminAutoStart(wantAutoStart, false)) return;
             AdminConfig.Save(cfg);
             pollTimer.Interval = cfg.PollSeconds * 1000;
             MessageBox.Show("设置已保存，开机启动已同步为：" + (Brand.AdminAutostart ? "开启" : "关闭") + "。修改服务器地址后请退出登录再重新登录。", "提示");
@@ -2508,7 +2567,8 @@ namespace DeskOpsAdmin
                     AdminConfig.ApplyAutoStart(adminAuto);
                     lastAutoStartApplied = adminAuto;
                     cfg.AutoStart = adminAuto;
-                    if (cbAutoStart != null) cbAutoStart.Checked = adminAuto;
+                    try { AdminConfig.Save(cfg); } catch { }
+                    RefreshAutoStartUi();
                 }
             }
 
