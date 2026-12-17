@@ -1,5 +1,5 @@
-<!doctype html>
 <!-- DeskOps (云枢桌面运维) | Copyright (c) 2026 xrfish | MIT License, copyright notice must be retained -->
+<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
@@ -181,6 +181,18 @@
     background: #172033; color: #fff; padding: 10px 16px; border-radius: 10px;
     box-shadow: 0 10px 25px rgba(0,0,0,.18); font-size: 13px;
   }
+  textarea.input { height: auto; padding: 10px; line-height: 1.55; resize: vertical; width: 100%; font-family: Consolas, "Courier New", monospace; font-size: 12.5px; }
+  .channel-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .channel-card { border: 1px solid #dce8fb; border-radius: 12px; padding: 14px; background: #f8fbff; }
+  .channel-card h3 { margin: 0 0 10px; font-size: 14px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .channel-card .row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 8px; }
+  .channel-card .row.full { grid-template-columns: 1fr; }
+  .channel-card label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 3px; }
+  .channel-card .input { width: 100%; }
+  .channel-actions { display: flex; gap: 8px; align-items: center; margin-top: 10px; flex-wrap: wrap; }
+  .cap-spec-hint { background: #f8fbff; border: 1px dashed #c8d9f2; border-radius: 10px; padding: 10px 12px; font-size: 12.5px; color: #475467; line-height: 1.7; margin-bottom: 10px; }
+  .cap-spec-hint code { background: #eef4ff; padding: 1px 5px; border-radius: 4px; color: #1d4ed8; }
+  @media (max-width: 900px) { .channel-grid { grid-template-columns: 1fr; } }
   @media (max-width: 780px) {
     .stats { grid-template-columns: repeat(2, 1fr); }
     .topbar { padding: 0 14px; }
@@ -245,6 +257,66 @@
           <label><input type="checkbox" id="rtAdminAutostart"> 管理端随 Windows 登录自动启动（以托盘方式驻留）</label>
           <label><input type="checkbox" id="rtAgentAutostart"> 员工端默认开机启动（安装脚本）</label>
           <button class="btn blue small" onclick="saveRuntimeSettings()">保存运行设置</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="card" id="notifyCard">
+      <div class="sec-head">
+        <h2>通知渠道配置（钉钉 / 企业微信 / 飞书 / 邮件）</h2>
+        <span class="hint">不内置任何厂商；按企业实际使用的渠道勾选启用并填写参数。员工提交协助申请时按已启用渠道逐个发送，密钥/密码留空表示保持已保存值不变</span>
+      </div>
+      <div class="channel-grid">
+        <div class="channel-card">
+          <h3><label style="margin:0;font-size:14px;color:var(--text)"><input type="checkbox" id="ntDingEnabled"> 钉钉</label>
+            <select id="ntDingMode" class="input" style="width:170px" onchange="toggleDingMode()">
+              <option value="webhook">群机器人 Webhook</option>
+              <option value="app">企业内部机器人单聊</option>
+            </select>
+          </h3>
+          <div id="ntDingWebhookBox">
+            <div class="row full"><div><label>群机器人 Webhook 地址</label><input id="ntDingWebhook" class="input" placeholder="https://oapi.dingtalk.com/robot/send?access_token=..."></div></div>
+            <div class="row full"><div><label>加签密钥（选填，留空保持不变）</label><input id="ntDingSecret" class="input" type="password" placeholder="SEC..."></div></div>
+          </div>
+          <div id="ntDingAppBox" style="display:none">
+            <div class="row">
+              <div><label>AppKey / ClientId</label><input id="ntDingClientId" class="input"></div>
+              <div><label>AppSecret（留空保持不变）</label><input id="ntDingClientSecret" class="input" type="password"></div>
+            </div>
+            <div class="row">
+              <div><label>RobotCode</label><input id="ntDingRobotCode" class="input"></div>
+              <div><label>接收人 UserId（逗号分隔）</label><input id="ntDingUserIds" class="input"></div>
+            </div>
+          </div>
+          <div class="channel-actions"><button class="btn blue small" onclick="saveNotifySettings()">保存通知配置</button><button class="btn small" onclick="testNotify('dingtalk', this)">发送测试</button><span class="hint" id="ntDingState"></span></div>
+        </div>
+        <div class="channel-card">
+          <h3><label style="margin:0;font-size:14px;color:var(--text)"><input type="checkbox" id="ntWecomEnabled"> 企业微信</label></h3>
+          <div class="row full"><div><label>群机器人 Webhook 地址</label><input id="ntWecomWebhook" class="input" placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=..."></div></div>
+          <div class="channel-actions"><button class="btn small" onclick="testNotify('wecom', this)">发送测试</button><span class="hint">企业微信群里添加「群机器人」后复制 Webhook 地址</span></div>
+        </div>
+        <div class="channel-card">
+          <h3><label style="margin:0;font-size:14px;color:var(--text)"><input type="checkbox" id="ntFeishuEnabled"> 飞书</label></h3>
+          <div class="row full"><div><label>自定义机器人 Webhook 地址</label><input id="ntFeishuWebhook" class="input" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..."></div></div>
+          <div class="row full"><div><label>签名密钥（选填，留空保持不变）</label><input id="ntFeishuSecret" class="input" type="password"></div></div>
+          <div class="channel-actions"><button class="btn small" onclick="testNotify('feishu', this)">发送测试</button><span class="hint">飞书群添加「自定义机器人」后复制 Webhook 地址</span></div>
+        </div>
+        <div class="channel-card">
+          <h3><label style="margin:0;font-size:14px;color:var(--text)"><input type="checkbox" id="ntEmailEnabled"> 邮件（SMTP）</label></h3>
+          <div class="row">
+            <div><label>SMTP 服务器</label><input id="ntEmailHost" class="input" placeholder="smtp.example.com"></div>
+            <div><label>端口 / 加密</label><div style="display:flex;gap:6px"><input id="ntEmailPort" class="input" type="number" value="465" style="width:90px"><select id="ntEmailSecurity" class="input"><option value="ssl">SSL</option><option value="starttls">STARTTLS</option><option value="none">不加密</option></select></div></div>
+          </div>
+          <div class="row">
+            <div><label>登录账号</label><input id="ntEmailUser" class="input" placeholder="可选"></div>
+            <div><label>登录密码/授权码（留空保持不变）</label><input id="ntEmailPassword" class="input" type="password"></div>
+          </div>
+          <div class="row">
+            <div><label>发件人邮箱</label><input id="ntEmailFrom" class="input" placeholder="ops@example.com"></div>
+            <div><label>收件人（逗号分隔）</label><input id="ntEmailTo" class="input" placeholder="admin1@example.com,admin2@example.com"></div>
+          </div>
+          <div class="row full"><div><label>主题前缀（选填）</label><input id="ntEmailPrefix" class="input" placeholder="如：【云枢桌面运维】"></div></div>
+          <div class="channel-actions"><button class="btn small" onclick="testNotify('email', this)">发送测试</button><span class="hint">测试前请先勾选启用并保存配置</span></div>
         </div>
       </div>
     </section>
@@ -386,6 +458,53 @@
       </div>
     </section>
 
+    <section class="card" id="capabilitiesCard">
+      <div class="sec-head">
+        <h2>能力包 / 功能规则集（可配置、可更新、员工确认后生效）</h2>
+        <span class="hint">由人工或 AI 按规范编写规则集 JSON，后台保存后下发到指定节点；员工端会弹窗确认，点击「接收并使用」后才生效，未确认/拒绝/已撤销均不生效，防止越权</span>
+      </div>
+      <div class="cap-spec-hint">
+        规则集格式（schema=1）：<code>rules[]</code> 每条含 <code>id</code>（小写字母/数字/下划线）、<code>name</code>、<code>description</code>、<code>steps[]</code>；
+        每步 <code>action</code> 仅允许：<code>sys_info</code>、<code>net_diag</code>、<code>port_test</code>、<code>installed_apps</code>、<code>dns_flush</code>、<code>dns_set_dhcp</code>、<code>dns_set_company</code>；
+        可带 <code>label</code>、<code>params</code>、<code>continue_on_error</code>。下发后 MCP 可用动作：<code>cap:&lt;能力包ID&gt;:&lt;规则ID&gt;</code>。
+      </div>
+      <div class="form-grid">
+        <div><label>能力包 ID（新建选填，小写字母/数字/下划线）</label><input id="capId" class="input" placeholder="如 office_net_check" maxlength="32"></div>
+        <div><label>能力包名称</label><input id="capName" class="input" placeholder="如 办公网络一键体检"></div>
+        <div><label>版本号</label><input id="capVersion" class="input" value="1.0.0" placeholder="1.0.0"></div>
+        <div><label>作者（人工 / AI / 部门）</label><input id="capAuthor" class="input" placeholder="信息部 / AI"></div>
+        <div style="grid-column: span 3;"><label>能力包说明</label><input id="capDescription" class="input" placeholder="说明这个能力包能做什么、适用场景"></div>
+        <div style="display:flex;align-items:flex-end;padding-bottom:6px;"><label><input type="checkbox" id="capEnabled" checked> 启用该能力包</label></div>
+        <div style="grid-column: 1 / -1;"><label>规则集 JSON（由人工或 AI 按规范编写）</label><textarea id="capSpec" class="input" rows="12" placeholder='{"schema":1,"requires_confirm":true,"rules":[{"id":"office_net_check","name":"办公网络一键体检","description":"采集系统信息并诊断内网域名","steps":[{"action":"sys_info","label":"系统信息"},{"action":"net_diag","label":"网络诊断"}]}]}'></textarea></div>
+        <div style="grid-column: 1 / -1; display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+          <button class="btn blue small" id="capSaveBtn" onclick="saveCapability()">保存能力包</button>
+          <button class="btn small" onclick="fillCapTemplate()">填入规范模板</button>
+          <button class="btn small" onclick="resetCapForm()">清空表单</button>
+          <span class="hint" id="capEditHint">新建模式：保存后点击列表中「下发」选择节点</span>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>能力包</th><th>版本</th><th>规则数</th><th>状态</th><th>下发情况（已接收 / 待确认 / 已拒绝）</th><th>更新时间</th><th style="width:250px">操作</th></tr>
+          </thead>
+          <tbody id="capabilitiesBody"></tbody>
+        </table>
+      </div>
+      <div class="sec-head" style="margin-top:16px">
+        <h2 style="font-size:14px">能力包下发确认记录</h2>
+        <span class="hint">只有「已接收生效」的节点才能执行对应的能力包规则动作</span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>能力包</th><th>节点</th><th>下发版本</th><th>状态</th><th>下发时间</th><th>确认时间</th><th style="width:160px">操作</th></tr>
+          </thead>
+          <tbody id="capAssignmentsBody"></tbody>
+        </table>
+      </div>
+    </section>
+
     <section class="card" id="brandCard">
       <div class="sec-head">
         <h2>品牌与客户端生成（商业化白标）</h2>
@@ -397,7 +516,15 @@
         <div><label>公司名称（选填）</label><input id="companyName" class="input" placeholder="如：示例科技有限公司"></div>
         <div><label>支持部门名称</label><input id="supportDept" class="input" placeholder="如：信息部 / IT 服务台"></div>
         <div><label>品牌主色（#RRGGBB）</label><input id="brandPrimary" class="input" placeholder="#1D4ED8"></div>
-        <div><label>Logo 图片 URL（选填，留空用默认图标）</label><input id="brandLogoUrl" class="input" placeholder="/brand/icon.png 或 https://..."></div>
+        <div style="grid-column: span 2;"><label>品牌 Logo（上传 PNG/JPG/GIF/ICO/WEBP，最大 2MB）</label>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <img id="brandLogoPreview" class="brand-preview" style="display:none" alt="Logo">
+            <input id="brandLogoFile" type="file" accept="image/png,image/jpeg,image/gif,image/x-icon,image/webp" onchange="uploadBrandLogo()" style="font-size:12px;max-width:220px">
+            <button class="btn small" onclick="clearBrandLogo()">清除 Logo</button>
+            <span class="hint" id="brandLogoHint">留空用默认图标</span>
+          </div>
+        </div>
+        <div><label>Logo 地址（上传后自动填入，也可手动填写）</label><input id="brandLogoUrl" class="input" placeholder="/brand/icon.png 或 https://..."></div>
         <div><label>品牌副标题</label><input id="brandFooter" class="input"></div>
         <div><label>客户端模板状态</label><div class="hint" id="templateStatus" style="padding-top:8px">-</div></div>
         <div style="grid-column: 1 / -1;"><label>复制协助说明模板（必须含 {brand_name} 和 {node_id}）</label><input id="copyHelpText" class="input"></div>
@@ -457,6 +584,22 @@
   </div>
 </div>
 
+<div class="modal-mask" id="capPushModal">
+  <div class="modal">
+    <h3 id="capPushTitle">下发能力包</h3>
+    <div class="hint" id="capPushHint">选择要下发的节点；在线节点会立即弹出确认窗口，员工点击「接收并使用」后才生效，未确认不会生效。</div>
+    <div style="margin:10px 0;display:flex;gap:8px;align-items:center;">
+      <button class="btn small" onclick="capPushSelectAll(true)">全选</button>
+      <button class="btn small" onclick="capPushSelectAll(false)">全不选</button>
+    </div>
+    <div id="capPushNodes" style="max-height:280px;overflow-y:auto;border:1px solid var(--line);border-radius:10px;padding:10px;line-height:1.9;"></div>
+    <div class="modal-actions">
+      <button class="btn small" onclick="closeCapPush()">取消</button>
+      <button class="btn blue small" onclick="confirmCapPush()">确认下发</button>
+    </div>
+  </div>
+</div>
+
 <script>
 let refreshTimer = null;
 let latestOneLiner = "";
@@ -466,6 +609,10 @@ let latestBrand = { name: "云枢桌面运维", short_name: "云枢", company_na
 let latestBrandFull = null;
 let brandConfigLoaded = false;
 let lastOverviewData = null;
+let notifyLoaded = false;
+let notifyConfig = null;
+let editingCapId = "";
+let capPushPackId = "";
 
 const EVENT_LABELS = {
   device_register: "电脑申请接入",
@@ -510,7 +657,18 @@ const EVENT_LABELS = {
   brand_update: "修改品牌配置",
   runtime_setting_update: "修改运行配置",
   client_build: "生成客户端安装包",
-  client_build_delete: "删除客户端安装包"
+  client_build_delete: "删除客户端安装包",
+  brand_logo_upload: "更新品牌 Logo",
+  notify_settings_update: "修改通知渠道配置",
+  notify_test: "测试通知渠道",
+  notify_sent: "发送通知",
+  capability_create: "创建能力包",
+  capability_update: "修改能力包",
+  capability_delete: "删除能力包",
+  capability_push: "下发能力包",
+  capability_accept: "员工确认接收能力包",
+  capability_reject: "员工拒绝能力包",
+  capability_revoke: "撤销能力包"
 };
 
 function $(id) { return document.getElementById(id); }
@@ -610,6 +768,10 @@ async function doLogout() {
   clearInterval(refreshTimer);
   refreshTimer = null;
   helpFormLoaded = false;
+  helpFormConfigData = null;
+  notifyLoaded = false;
+  notifyConfig = null;
+  editingCapId = "";
   $("password").value = "";
   showLogin();
 }
@@ -630,6 +792,7 @@ async function loadOverview() {
     if (!res.ok) { showToast(data.error || "加载失败"); return; }
     render(data);
     if (!helpFormLoaded) { helpFormLoaded = true; loadHelpFormConfig(); }
+    if (!notifyLoaded) { notifyLoaded = true; loadNotifySettings(); }
   } catch (e) {
     // 静默失败，下一次自动刷新重试
   }
@@ -666,6 +829,7 @@ function render(data) {
   renderHelpRequests(data.help_requests || []);
   renderEnrollments(data.enrollments || []);
   renderSessions(data.sessions || []);
+  renderCapabilities(data.capabilities || []);
 
   const clients = data.clients || [];
   const pending = clients.filter(c => c.status === "pending");
@@ -869,7 +1033,7 @@ function renderHelpRequests(list) {
   helpNodeMap = {};
   const dept = latestBrand.support_dept || "运维中心";
   if (!list.length) {
-    $("helpWrap").innerHTML = '<div class="approved-note">当前没有待处理的员工协助申请。员工在电脑托盘右键点「申请' + esc(dept) + ' AI 协助」后，会填写问题类型和描述，这里会立即出现卡片并钉钉提醒。</div>';
+    $("helpWrap").innerHTML = '<div class="approved-note">当前没有待处理的员工协助申请。员工在电脑托盘右键点「申请' + esc(dept) + ' AI 协助」后，会填写问题类型和描述，这里会立即出现卡片并按后台已配置的通知渠道发送提醒。</div>';
     return;
   }
   $("helpWrap").innerHTML = '<div class="pending-grid">' + list.map(h => {
@@ -1083,6 +1247,7 @@ function renderBrandForm(bf, rs, tpl) {
   $("supportDept").value = bf.support_dept || "";
   $("brandPrimary").value = bf.brand_primary || "#1D4ED8";
   $("brandLogoUrl").value = bf.brand_logo_url || "";
+  updateBrandLogoPreview(bf.brand_logo_url || "");
   $("brandFooter").value = bf.brand_footer || "";
   $("copyHelpText").value = bf.copy_help_text || "";
   if (rs) {
@@ -1119,6 +1284,400 @@ function renderBuilds(builds, tpl) {
     "</tr>";
   }).join("") : '<tr><td colspan="7" class="empty">尚未生成客户端安装包；配置好品牌后点击「一键生成员工端 / 管理端」</td></tr>';
 }
+function updateBrandLogoPreview(url) {
+  const img = $("brandLogoPreview");
+  const hint = $("brandLogoHint");
+  if (!img) return;
+  const u = String(url || "").trim();
+  if (u) {
+    img.src = u;
+    img.style.display = "inline-block";
+    if (hint) hint.textContent = "当前 Logo：" + u;
+  } else {
+    img.removeAttribute("src");
+    img.style.display = "none";
+    if (hint) hint.textContent = "留空用默认图标";
+  }
+}
+async function uploadBrandLogo() {
+  const input = $("brandLogoFile");
+  const file = input && input.files && input.files[0];
+  if (!file) return;
+  if (file.size > 2 * 1024 * 1024) { showToast("Logo 图片最大 2MB，请压缩后上传"); input.value = ""; return; }
+  const reader = new FileReader();
+  reader.onload = async function () {
+    try {
+      const res = await fetch("/api/admin/brand/logo", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ filename: file.name, data: reader.result })
+      });
+      if (res.status === 401) { showLogin(); return; }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) { showToast(data.error || "Logo 上传失败"); return; }
+      if (data.brand) {
+        latestBrandFull = data.brand;
+        $("brandLogoUrl").value = data.brand.brand_logo_url || "";
+        updateBrandLogoPreview(data.brand.brand_logo_url || "");
+      }
+      if (data.public_brand) applyBrandUI(data.public_brand);
+      showToast(data.message || "Logo 已上传");
+    } catch (e) { showToast("Logo 上传失败：" + e.message); }
+    finally { try { input.value = ""; } catch (e) {} }
+  };
+  reader.readAsDataURL(file);
+}
+async function clearBrandLogo() {
+  if (!confirm("确认清除已上传的品牌 Logo，并恢复默认图标吗？")) return;
+  try {
+    const res = await fetch("/api/admin/brand/logo", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ clear: true })
+    });
+    if (res.status === 401) { showLogin(); return; }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) { showToast(data.error || "清除失败"); return; }
+    if (data.brand) {
+      latestBrandFull = data.brand;
+      $("brandLogoUrl").value = "";
+    }
+    updateBrandLogoPreview("");
+    if (data.public_brand) applyBrandUI(data.public_brand);
+    showToast(data.message || "Logo 已清除");
+  } catch (e) { showToast("清除失败：" + e.message); }
+}
+
+// ---------------- 通知渠道配置 ----------------
+async function loadNotifySettings() {
+  try {
+    const res = await fetch("/api/admin/notify-settings");
+    if (res.status === 401) { clearInterval(refreshTimer); refreshTimer = null; showLogin(); return; }
+    const data = await res.json();
+    if (res.ok && data.settings) { notifyConfig = data.settings; renderNotifyForm(data.settings); }
+  } catch (e) {}
+}
+function renderNotifyForm(s) {
+  if (!s || !s.channels) return;
+  const dt = s.channels.dingtalk || {};
+  $("ntDingEnabled").checked = !!dt.enabled;
+  $("ntDingMode").value = dt.mode || "webhook";
+  $("ntDingWebhook").value = dt.webhook || "";
+  $("ntDingSecret").value = "";
+  $("ntDingSecret").placeholder = dt.secret_configured ? "已保存，留空保持不变（输入 __CLEAR__ 可清除）" : "SEC...";
+  $("ntDingClientId").value = dt.client_id || "";
+  $("ntDingClientSecret").value = "";
+  $("ntDingClientSecret").placeholder = dt.client_secret_configured ? "已保存，留空保持不变" : "";
+  $("ntDingRobotCode").value = dt.robot_code || "";
+  $("ntDingUserIds").value = dt.user_ids || "";
+  const wc = s.channels.wecom || {};
+  $("ntWecomEnabled").checked = !!wc.enabled;
+  $("ntWecomWebhook").value = wc.webhook || "";
+  const fs = s.channels.feishu || {};
+  $("ntFeishuEnabled").checked = !!fs.enabled;
+  $("ntFeishuWebhook").value = fs.webhook || "";
+  $("ntFeishuSecret").value = "";
+  $("ntFeishuSecret").placeholder = fs.secret_configured ? "已保存，留空保持不变" : "选填";
+  const em = s.channels.email || {};
+  $("ntEmailEnabled").checked = !!em.enabled;
+  $("ntEmailHost").value = em.smtp_host || "";
+  $("ntEmailPort").value = em.smtp_port || 465;
+  $("ntEmailSecurity").value = em.security || "ssl";
+  $("ntEmailUser").value = em.smtp_user || "";
+  $("ntEmailPassword").value = "";
+  $("ntEmailPassword").placeholder = em.smtp_password_configured ? "已保存，留空保持不变" : "";
+  $("ntEmailFrom").value = em.from_addr || "";
+  $("ntEmailTo").value = em.to_addrs || "";
+  $("ntEmailPrefix").value = em.subject_prefix || "";
+  toggleDingMode();
+}
+function toggleDingMode() {
+  const mode = $("ntDingMode").value;
+  $("ntDingWebhookBox").style.display = mode === "webhook" ? "block" : "none";
+  $("ntDingAppBox").style.display = mode === "app" ? "block" : "none";
+}
+async function saveNotifySettings() {
+  const payload = { channels: {
+    dingtalk: {
+      enabled: $("ntDingEnabled").checked, mode: $("ntDingMode").value,
+      webhook: $("ntDingWebhook").value.trim(), secret: $("ntDingSecret").value.trim(),
+      client_id: $("ntDingClientId").value.trim(), client_secret: $("ntDingClientSecret").value.trim(),
+      robot_code: $("ntDingRobotCode").value.trim(), user_ids: $("ntDingUserIds").value.trim()
+    },
+    wecom: { enabled: $("ntWecomEnabled").checked, webhook: $("ntWecomWebhook").value.trim() },
+    feishu: { enabled: $("ntFeishuEnabled").checked, webhook: $("ntFeishuWebhook").value.trim(), secret: $("ntFeishuSecret").value.trim() },
+    email: {
+      enabled: $("ntEmailEnabled").checked, smtp_host: $("ntEmailHost").value.trim(), smtp_port: Number($("ntEmailPort").value || 465),
+      security: $("ntEmailSecurity").value, smtp_user: $("ntEmailUser").value.trim(), smtp_password: $("ntEmailPassword").value.trim(),
+      from_addr: $("ntEmailFrom").value.trim(), to_addrs: $("ntEmailTo").value.trim(), subject_prefix: $("ntEmailPrefix").value.trim()
+    }
+  }};
+  try {
+    const res = await fetch("/api/admin/notify-settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+    if (res.status === 401) { showLogin(); return; }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) { showToast(data.error || "保存失败"); return; }
+    notifyConfig = data.settings;
+    renderNotifyForm(data.settings);
+    showToast(data.message || "通知渠道配置已保存");
+  } catch (e) { showToast("保存失败：" + e.message); }
+}
+async function testNotify(channel, btn) {
+  if (btn) btn.disabled = true;
+  try {
+    const res = await fetch("/api/admin/notify-test", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ channel }) });
+    if (res.status === 401) { showLogin(); return; }
+    const data = await res.json().catch(() => ({}));
+    showToast(data.ok ? (data.message || "测试通知已发送") : (data.error || "发送失败"));
+  } catch (e) { showToast("测试失败：" + e.message); }
+  finally { if (btn) btn.disabled = false; }
+}
+
+// ---------------- 能力包 / 规则集 ----------------
+function capStatusBadge(status) {
+  const map = {
+    pending: ["amber", "待员工确认"],
+    accepted: ["green", "已接收生效"],
+    rejected: ["red", "员工已拒绝"]
+  };
+  const it = map[status] || ["gray", status || "-"];
+  return '<span class="badge ' + it[0] + '"><i class="dot"></i>' + esc(it[1]) + "</span>";
+}
+function renderCapabilities(list) {
+  const body = $("capabilitiesBody");
+  const assignBody = $("capAssignmentsBody");
+  if (!body || !assignBody) return;
+  if (!list.length) {
+    body.innerHTML = '<tr><td colspan="7" class="empty">暂无能力包。可在上方填写名称和规则集 JSON 创建，或点「填入规范模板」参考格式。</td></tr>';
+  } else {
+    body.innerHTML = list.map(c => {
+      const counts = c.counts || {};
+      const status = c.enabled ? '<span class="badge blue">启用</span>' : '<span class="badge gray">停用</span>';
+      const assignInfo = '已接收 <strong>' + Number(counts.accepted || 0) + '</strong> / 待确认 <strong>' + Number(counts.pending || 0) + '</strong> / 已拒绝 <strong>' + Number(counts.rejected || 0) + '</strong>';
+      return "<tr>" +
+        '<td><strong>' + esc(c.name) + '</strong><div class="hint mono">' + esc(c.id) + '</div><div class="hint">' + esc((c.description || "").slice(0, 60)) + '</div></td>' +
+        '<td class="mono">v' + esc(c.version) + '</td>' +
+        '<td>' + Number(c.rules_count || 0) + '</td>' +
+        '<td>' + status + '</td>' +
+        '<td>' + assignInfo + '</td>' +
+        '<td>' + fmtTime(c.updated_at) + '</td>' +
+        '<td>' +
+          '<button class="btn small" data-cap-act="edit" data-pack="' + esc(c.id) + '">编辑</button> ' +
+          '<button class="btn blue small" data-cap-act="push" data-pack="' + esc(c.id) + '">下发</button> ' +
+          '<button class="btn small" data-cap-act="revoke-all" data-pack="' + esc(c.id) + '">撤销全部</button> ' +
+          '<button class="btn danger small" data-cap-act="delete" data-pack="' + esc(c.id) + '">删除</button>' +
+        '</td>' +
+      "</tr>";
+    }).join("");
+  }
+  const assigns = [];
+  list.forEach(c => { (c.assignments || []).forEach(a => { assigns.push(Object.assign({ pack_name: c.name }, a)); }); });
+  if (!assigns.length) {
+    assignBody.innerHTML = '<tr><td colspan="7" class="empty">暂无下发记录；能力包创建后点击「下发」，选择节点即可</td></tr>';
+  } else {
+    assignBody.innerHTML = assigns.map(a => {
+      const nodeInfo = (a.node_name || a.node_id) + ' <span class="mono">' + esc(a.node_id) + '</span>' + (a.node_online ? ' <span class="hint">在线</span>' : ' <span class="hint">离线</span>');
+      return "<tr>" +
+        '<td><strong>' + esc(a.pack_name) + '</strong><div class="hint mono">' + esc(a.pack_id) + '</div></td>' +
+        '<td>' + nodeInfo + '</td>' +
+        '<td class="mono">v' + esc(a.pack_version) + '</td>' +
+        '<td>' + capStatusBadge(a.status) + '</td>' +
+        '<td>' + fmtTime(a.pushed_at) + '</td>' +
+        '<td>' + (a.decided_at ? fmtTime(a.decided_at) : '-') + '</td>' +
+        '<td>' +
+          '<button class="btn blue small" data-cap-act="push-one" data-pack="' + esc(a.pack_id) + '" data-node="' + esc(a.node_id) + '">重新下发</button> ' +
+          '<button class="btn danger small" data-cap-act="revoke-one" data-pack="' + esc(a.pack_id) + '" data-node="' + esc(a.node_id) + '">撤销</button>' +
+        '</td>' +
+      "</tr>";
+    }).join("");
+  }
+}
+function fillCapTemplate() {
+  const spec = {
+    schema: 1,
+    description: "办公网络与软件环境一键体检",
+    author: "信息部 / AI",
+    requires_confirm: true,
+    rules: [
+      {
+        id: "office_net_check",
+        name: "办公网络一键体检",
+        description: "采集系统基本信息并诊断内网域名解析与网关连通性",
+        steps: [
+          { action: "sys_info", label: "系统信息" },
+          { action: "net_diag", label: "网络诊断" }
+        ]
+      },
+      {
+        id: "software_list",
+        name: "软件与系统清单",
+        description: "读取已安装软件清单和系统基本信息",
+        steps: [
+          { action: "installed_apps", label: "软件清单" },
+          { action: "sys_info", label: "系统信息" }
+        ]
+      }
+    ]
+  };
+  $("capSpec").value = JSON.stringify(spec, null, 2);
+  if (!$("capName").value.trim()) $("capName").value = "办公网络与软件环境体检";
+  if (!$("capAuthor").value.trim()) $("capAuthor").value = "信息部 / AI";
+  if (!$("capDescription").value.trim()) $("capDescription").value = "一键采集系统信息、网络诊断和已安装软件清单";
+  if (!editingCapId && !$("capId").value.trim()) $("capId").value = "office_net_check";
+  showToast("已填入能力包规范模板，可按需修改后保存");
+}
+function resetCapForm() {
+  editingCapId = "";
+  $("capId").value = "";
+  $("capId").disabled = false;
+  $("capName").value = "";
+  $("capVersion").value = "1.0.0";
+  $("capAuthor").value = "";
+  $("capDescription").value = "";
+  $("capSpec").value = "";
+  $("capEnabled").checked = true;
+  $("capSaveBtn").textContent = "保存能力包";
+  $("capEditHint").textContent = "新建模式：保存后点击列表中「下发」选择节点";
+}
+function editCapability(packId) {
+  const list = (lastOverviewData && lastOverviewData.capabilities) || [];
+  const c = list.find(x => x.id === packId);
+  if (!c) { showToast("未找到能力包"); return; }
+  editingCapId = packId;
+  $("capId").value = c.id;
+  $("capId").disabled = true;
+  $("capName").value = c.name || "";
+  $("capVersion").value = c.version || "1.0.0";
+  $("capAuthor").value = c.author || "";
+  $("capDescription").value = c.description || "";
+  $("capEnabled").checked = c.enabled !== false;
+  $("capSpec").value = JSON.stringify(c.spec || {}, null, 2);
+  $("capSaveBtn").textContent = "保存修改";
+  $("capEditHint").textContent = "正在编辑能力包 " + c.id + "；修改版本后需重新下发并由员工确认新版本才生效";
+  const card = $("capabilitiesCard");
+  if (card && card.scrollIntoView) card.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+async function saveCapability() {
+  let specObj;
+  try { specObj = JSON.parse($("capSpec").value); }
+  catch (e) { showToast("规则集 JSON 解析失败：" + e.message); return; }
+  const payload = {
+    name: $("capName").value.trim(),
+    version: $("capVersion").value.trim() || "1.0.0",
+    description: $("capDescription").value.trim(),
+    author: $("capAuthor").value.trim(),
+    enabled: $("capEnabled").checked,
+    spec: specObj
+  };
+  if (!editingCapId) payload.id = $("capId").value.trim();
+  if (!payload.name) { showToast("请填写能力包名称"); return; }
+  try {
+    const url = editingCapId ? ("/api/admin/capabilities/" + encodeURIComponent(editingCapId)) : "/api/admin/capabilities";
+    const res = await fetch(url, { method: editingCapId ? "PUT" : "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+    if (res.status === 401) { showLogin(); return; }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) { showToast(data.error || "保存失败"); return; }
+    showToast(data.message || "能力包已保存");
+    resetCapForm();
+    await loadOverview();
+  } catch (e) { showToast("保存失败：" + e.message); }
+}
+async function deleteCapability(packId) {
+  if (!confirm("确认删除能力包 " + packId + " 吗？\n删除后在线客户端会立即移除该能力包，对应规则动作不可再执行。")) return;
+  try {
+    const res = await fetch("/api/admin/capabilities/" + encodeURIComponent(packId), { method: "DELETE" });
+    if (res.status === 401) { showLogin(); return; }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) { showToast(data.error || "删除失败"); return; }
+    showToast(data.message || "能力包已删除");
+    if (editingCapId === packId) resetCapForm();
+    await loadOverview();
+  } catch (e) { showToast("删除失败：" + e.message); }
+}
+async function revokeAllCapability(packId) {
+  if (!confirm("确认撤销能力包 " + packId + " 在所有节点的下发授权吗？\n撤销后所有节点立即不可用该能力包，需重新下发并由员工确认。")) return;
+  try {
+    const res = await fetch("/api/admin/capabilities/" + encodeURIComponent(packId) + "/revoke", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    if (res.status === 401) { showLogin(); return; }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) { showToast(data.error || "撤销失败"); return; }
+    showToast(data.message || "已撤销");
+    await loadOverview();
+  } catch (e) { showToast("撤销失败：" + e.message); }
+}
+async function revokeCapabilityNode(packId, nodeId) {
+  if (!confirm("确认撤销节点 " + nodeId + " 的能力包 " + packId + " 吗？")) return;
+  try {
+    const res = await fetch("/api/admin/capabilities/" + encodeURIComponent(packId) + "/revoke", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ node_id: nodeId }) });
+    if (res.status === 401) { showLogin(); return; }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) { showToast(data.error || "撤销失败"); return; }
+    showToast(data.message || "已撤销");
+    await loadOverview();
+  } catch (e) { showToast("撤销失败：" + e.message); }
+}
+async function pushCapabilityNode(packId, nodeId) {
+  if (!confirm("确认重新向节点 " + nodeId + " 下发能力包 " + packId + " 吗？\n在线客户端会弹出确认窗口，员工点击「接收并使用」后才生效。")) return;
+  try {
+    const res = await fetch("/api/admin/capabilities/" + encodeURIComponent(packId) + "/push", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ node_ids: [nodeId] }) });
+    if (res.status === 401) { showLogin(); return; }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) { showToast(data.error || "下发失败"); return; }
+    showToast(data.message || "已下发");
+    await loadOverview();
+  } catch (e) { showToast("下发失败：" + e.message); }
+}
+function pushCapability(packId) {
+  const list = (lastOverviewData && lastOverviewData.capabilities) || [];
+  const c = list.find(x => x.id === packId);
+  capPushPackId = packId;
+  $("capPushTitle").textContent = "下发能力包：" + (c ? c.name + " v" + c.version : packId);
+  const nodes = (lastOverviewData && lastOverviewData.nodes) || [];
+  const box = $("capPushNodes");
+  if (!nodes.length) {
+    box.innerHTML = '<div class="hint">暂无节点，请先在「桌面运维节点」中新增并让员工端上线。</div>';
+  } else {
+    box.innerHTML = nodes.map(n => {
+      const existing = (c && c.assignments || []).find(a => a.node_id === n.node_id);
+      const st = existing ? ('（当前：' + ({ pending: "待确认", accepted: "已接收", rejected: "已拒绝" }[existing.status] || existing.status) + "）") : "";
+      return '<label style="display:block"><input type="checkbox" class="cap-push-node" value="' + esc(n.node_id) + '"' + (existing && existing.status === "pending" ? " checked" : "") + '> ' +
+        esc(n.name || n.node_id) + ' <span class="mono">' + esc(n.node_id) + '</span> ' +
+        (n.online ? '<span class="badge green">在线</span>' : '<span class="badge gray">离线</span>') +
+        ' <span class="hint">' + esc(st) + '</span></label>';
+    }).join("");
+  }
+  $("capPushModal").style.display = "flex";
+}
+function closeCapPush() { $("capPushModal").style.display = "none"; capPushPackId = ""; }
+function capPushSelectAll(checked) {
+  document.querySelectorAll(".cap-push-node").forEach(cb => { cb.checked = checked; });
+}
+async function confirmCapPush() {
+  if (!capPushPackId) return;
+  const ids = [];
+  document.querySelectorAll(".cap-push-node:checked").forEach(cb => ids.push(cb.value));
+  if (!ids.length) { showToast("请至少勾选一个节点"); return; }
+  try {
+    const res = await fetch("/api/admin/capabilities/" + encodeURIComponent(capPushPackId) + "/push", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ node_ids: ids }) });
+    if (res.status === 401) { showLogin(); return; }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) { showToast(data.error || "下发失败"); return; }
+    closeCapPush();
+    showToast(data.message || "已下发");
+    await loadOverview();
+  } catch (e) { showToast("下发失败：" + e.message); }
+}
+document.addEventListener("click", function (e) {
+  const btn = e.target.closest("[data-cap-act]");
+  if (!btn) return;
+  const act = btn.getAttribute("data-cap-act");
+  const pack = btn.getAttribute("data-pack") || "";
+  const node = btn.getAttribute("data-node") || "";
+  if (act === "edit") editCapability(pack);
+  else if (act === "push") pushCapability(pack);
+  else if (act === "delete") deleteCapability(pack);
+  else if (act === "revoke-all") revokeAllCapability(pack);
+  else if (act === "revoke-one") revokeCapabilityNode(pack, node);
+  else if (act === "push-one") pushCapabilityNode(pack, node);
+});
+
 async function saveRuntimeSettings() {
   const payload = {
     admin_autostart: $("rtAdminAutostart").checked,
